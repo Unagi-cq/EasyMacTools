@@ -1,0 +1,281 @@
+import AppKit
+import Carbon
+import Darwin
+import os
+
+// The original switcher is owned by WindowServer, not an ordinary application shortcut.
+// Resolve only the two narrowly scoped symbolic-hotkey functions at runtime.
+struct NativeTabAPI {
+    private typealias Get = @convention(c) (Int) -> Bool
+    private typealias Set = @convention(c) (Int, Bool) -> Int32
+    private let get: Get
+    private let set: Set
+
+    init?() {
+        guard let handle = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_LAZY),
+              let getSymbol = dlsym(handle, "CGSIsSymbolicHotKeyEnabled"),
+              let setSymbol = dlsym(handle, "CGSSetSymbolicHotKeyEnabled") else { return nil }
+        get = unsafeBitCast(getSymbol, to: Get.self)
+        set = unsafeBitCast(setSymbol, to: Set.self)
+    }
+
+    func snapshot() -> [Bool] { [get(1), get(2)] }
+    @discardableResult func apply(_ states: [Bool], force: Bool = false) -> Bool {
+        guard states.count == 2 else { return false }
+        var okay = true
+        for (id, state) in zip([1, 2], states) {
+            if (force || get(id) != state), set(id, state) != 0 { okay = false }
+        }
+        return okay && snapshot() == states
+    }
+}
+
+// Child process restores the original states on parent death, including force quit.
+// On normal shutdown the parent restores them itself and sends a disarm byte.
+final class NativeTabLease {
+    private let api: NativeTabAPI
+    private let original: [Bool]
+    private let child: Process
+    private let pipe: Pipe
+    enum Maintenance {
+        case healthy, repaired, failed(String)
+    }
+
+    // WindowServer or Dock can change symbolic shortcut state during app activation.
+    // Do not release Carbon registrations just because its state changed.
+    func maintain() -> Maintenance {
+        switch ShortcutLeaseAction.decide(watchdogAlive: child.isRunning, nativeEnabled: api.snapshot().contains(true)) {
+        case .keep: return .healthy
+        case .repair:
+            return api.apply([false, false]) ? .repaired : .failed("系统快捷键重新启用后无法恢复接管")
+        case .stop: return .failed("快捷键恢复保护进程已退出")
+        }
+    }
+
+    init?() {
+        guard let api = NativeTabAPI(), let executable = Bundle.main.executableURL else { return nil }
+        self.api = api
+        original = api.snapshot()
+        child = Process()
+        pipe = Pipe()
+        child.executableURL = executable
+        child.arguments = ["--restore-native-tab", original[0] ? "1" : "0", original[1] ? "1" : "0"]
+        child.standardInput = pipe
+        let ready = Pipe()
+        child.standardOutput = ready
+        let acknowledgement = DispatchSemaphore(value: 0)
+        let reader = ready.fileHandleForReading
+        reader.readabilityHandler = { handle in
+            if !handle.availableData.isEmpty { acknowledgement.signal() }
+            handle.readabilityHandler = nil
+        }
+        do { try child.run() } catch { reader.readabilityHandler = nil; return nil }
+        // Wait for the child to resolve the restoration API before handing over.
+        // No system shortcut is changed if the guard cannot start.
+        guard acknowledgement.wait(timeout: .now() + 2) == .success, child.isRunning else {
+            reader.readabilityHandler = nil
+            try? pipe.fileHandleForWriting.close()
+            if child.isRunning { child.terminate() }
+            return nil
+        }
+        guard api.apply([false, false], force: true) else {
+            stop()
+            return nil
+        }
+    }
+
+    func reassert() -> Bool {
+        child.isRunning && api.apply([false, false], force: true)
+    }
+
+    func stop() {
+        guard child.isRunning else { _ = api.apply(original); return }
+        if api.apply(original) {
+            try? pipe.fileHandleForWriting.write(contentsOf: Data([1]))
+        }
+        try? pipe.fileHandleForWriting.close()
+    }
+
+    static func restoreIfNeeded(arguments: [String]) {
+        guard arguments.count == 4, let api = NativeTabAPI() else { return }
+        try? FileHandle.standardOutput.write(contentsOf: Data([1]))
+        let command = FileHandle.standardInput.readDataToEndOfFile()
+        if command.isEmpty { _ = api.apply([arguments[2] == "1", arguments[3] == "1"]) }
+    }
+}
+
+private let shortcutSignature: OSType = 0x4D50554C // MPUL
+
+final class GlobalShortcut {
+    private var handler: EventHandlerRef?
+    private var keys: [EventHotKeyRef] = []
+    private var navigationKeys: [EventHotKeyRef] = []
+    private var lease: NativeTabLease?
+    var onKey: ((UInt32) -> Void)?
+    private(set) var detail = "尚未注册"
+    private let log = Logger(subsystem: "com.unagi.macpulse", category: "Shortcuts")
+    private(set) var repairCount = 0
+    var isRegistered: Bool { lease != nil && handler != nil && keys.count == 2 }
+    // Dispatcher target remains global when the frontmost application changes.
+    private let eventTarget = GetEventDispatcherTarget()
+
+    func reassertNativeReservation() -> Bool {
+        guard let lease else { return false }
+        let result = lease.reassert()
+        ShortcutTrace.write("foreground handoff: native reassert=\(result)")
+        return result
+    }
+
+    func maintain() -> String? {
+        guard isRegistered, let lease else { return "快捷键注册已丢失" }
+        switch lease.maintain() {
+        case .healthy: return nil
+        case .repaired:
+            repairCount += 1
+            log.notice("Repaired native shortcut reservation (\(self.repairCount))")
+            return nil
+        case let .failed(reason):
+            log.error("Shortcut maintenance failed: \(reason, privacy: .public)")
+            return reason
+        }
+    }
+    private(set) var requiresVerification = false
+    private(set) var conflict = false
+
+    private var otherSwitchers: [String] {
+        NSWorkspace.shared.runningApplications.filter { app in
+            guard app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return false }
+            let id = (app.bundleIdentifier ?? "").lowercased()
+            let name = (app.localizedName ?? "").lowercased()
+            return id.contains("alt-tab") || id.contains("alttab") || (id.contains("macpulse") || id.contains("easymactools")) || ["contexts", "witch", "hyperswitch", "switcher"].contains(name)
+        }.compactMap(\.localizedName)
+    }
+
+    func confirmDelivery() {
+        if requiresVerification {
+            requiresVerification = false
+            log.notice("Shared shortcut delivery confirmed")
+            detail = "Cmd+Tab 共享注册 · 已收到快捷键"
+        }
+    }
+
+    func start() -> Bool {
+        if isRegistered { return true }
+        if lease != nil { stop() }
+        conflict = false
+        requiresVerification = false
+        repairCount = 0
+        var events = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
+                      EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
+        let status = InstallEventHandler(eventTarget, { _, event, context in
+            guard let event, let context else { return OSStatus(eventNotHandledErr) }
+            var id = EventHotKeyID()
+            let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
+                                           MemoryLayout<EventHotKeyID>.size, nil, &id)
+            guard status == noErr, id.signature == shortcutSignature else { return OSStatus(eventNotHandledErr) }
+            let owner = Unmanaged<GlobalShortcut>.fromOpaque(context).takeUnretainedValue()
+            let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
+            ShortcutTrace.write("Carbon \(pressed ? "down" : "up") id=\(id.id)")
+            if pressed { owner.onKey?(id.id) }
+            return noErr
+        }, events.count, &events, Unmanaged.passUnretained(self).toOpaque(), &handler)
+        guard status == noErr else { detail = "快捷键事件处理器注册失败 (\(status))"; return false }
+        // The system shortcut must be released before Carbon registers the same chord.
+        // The watchdog is already ready when NativeTabLease returns. Roll back on any failure.
+        guard let newLease = NativeTabLease() else {
+            stop(); detail = "无法安全接管系统 Cmd+Tab，保留原生快捷键"; return false
+        }
+        lease = newLease
+        let exclusiveStatus = registerTabKeys(exclusive: true)
+        ShortcutTrace.write("dispatcher exclusive registration status=\(exclusiveStatus)")
+        if exclusiveStatus == noErr {
+            log.notice("Exclusive shortcuts registered")
+            detail = "全局 Cmd+Tab 已注册 · 原生切换器已让出"
+            return true
+        }
+        clearTabKeys()
+        let competitors = otherSwitchers
+        if exclusiveStatus == OSStatus(eventHotKeyExistsErr), competitors.isEmpty {
+            // Dock/WindowServer may keep an exclusive reservation even after disabling
+            // the symbolic shortcut. Standard Carbon registration can still be accepted,
+            // but acceptance alone does not prove key delivery. Require a real keypress.
+            let sharedStatus = registerTabKeys(exclusive: false)
+            ShortcutTrace.write("dispatcher shared registration status=\(sharedStatus)")
+            if sharedStatus == noErr {
+                requiresVerification = true
+                log.notice("Shared shortcuts registered; awaiting delivery")
+                detail = "共享快捷键已注册：30 秒内按 Cmd+Tab 验证"
+                return true
+            }
+            stop(); conflict = true
+            detail = "Cmd+Tab 注册失败 (\(sharedStatus)) · 已恢复原生切换器"
+            return false
+        }
+        stop()
+        conflict = exclusiveStatus == OSStatus(eventHotKeyExistsErr)
+        let hint = competitors.isEmpty ? "可能有其他程序占用，请解除绑定后重新检测" : "请先退出或解除绑定：" + competitors.joined(separator: "、")
+        detail = "Cmd+Tab 注册失败 (\(exclusiveStatus)) · " + hint
+        return false
+    }
+
+    private func registerTabKeys(exclusive: Bool) -> OSStatus {
+        for (id, modifiers) in [(UInt32(1), UInt32(cmdKey)), (2, UInt32(cmdKey | shiftKey))] {
+            let (key, result) = register(code: 48, modifiers: modifiers, id: id, exclusive: exclusive)
+            guard let key else { return result == noErr ? OSStatus(eventInternalErr) : result }
+            keys.append(key)
+        }
+        return noErr
+    }
+
+    private func clearTabKeys() {
+        for ref in keys { UnregisterEventHotKey(ref) }
+        keys.removeAll()
+    }
+
+    private func register(code: UInt32, modifiers: UInt32, id: UInt32, exclusive: Bool = true) -> (EventHotKeyRef?, OSStatus) {
+        var ref: EventHotKeyRef?
+        let status = RegisterEventHotKey(code, modifiers, EventHotKeyID(signature: shortcutSignature, id: id),
+                                         eventTarget, exclusive ? UInt32(kEventHotKeyExclusive) : UInt32(kEventHotKeyNoOptions), &ref)
+        return (status == noErr ? ref : nil, status)
+    }
+
+    func enableNavigation() {
+        disableNavigation()
+        for (id, code) in [(UInt32(3), UInt32(53)), (4, 36), (5, 123), (6, 124)] {
+            if let ref = register(code: code, modifiers: UInt32(cmdKey), id: id).0 { navigationKeys.append(ref) }
+        }
+    }
+
+    func disableNavigation() {
+        for ref in navigationKeys { UnregisterEventHotKey(ref) }
+        navigationKeys.removeAll()
+    }
+
+    func stop() {
+        if isRegistered { ShortcutTrace.write("shortcut registration stopped") }
+        disableNavigation()
+        clearTabKeys()
+        lease?.stop(); lease = nil
+        requiresVerification = false
+        if let handler { RemoveEventHandler(handler); self.handler = nil }
+    }
+
+    deinit { stop() }
+}
+
+@main
+struct EasyMacToolsEntryPoint {
+    static func main() {
+        if CommandLine.arguments.count > 1 && CommandLine.arguments[1] == "--restore-native-tab" {
+            NativeTabLease.restoreIfNeeded(arguments: CommandLine.arguments)
+        } else if CommandLine.arguments.count > 1 && CommandLine.arguments[1] == "--diagnose-native-tab" {
+            if let api = NativeTabAPI() {
+                print("Native shortcut API available; states: \(api.snapshot())")
+            } else {
+                print("Native shortcut API unavailable")
+            }
+        } else {
+            EasyMacToolsApp.main()
+        }
+    }
+}
