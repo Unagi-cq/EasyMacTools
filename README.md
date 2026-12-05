@@ -107,7 +107,7 @@ git tag v0.2.2                  # 示例：须与 Info.plist 的 0.2.2 一致
 git push origin v0.2.2
 ```
 
-`Build and publish Release` 将在 Apple Silicon 和 Intel runner 上运行测试、构建并校验 App，再生成两个架构的 DMG、ZIP 和统一 `SHA256SUMS.txt`。全部构建成功才公开 Release；版本标签不匹配或已公开的版本会被拒绝，避免覆盖已发布资产。支持在 Actions 中手动运行，使用所选分支/标签中的版本。
+`Build and publish Release` 将在 Apple Silicon 和 Intel runner 上运行测试、构建并校验 App，再生成两个架构的 DMG、ZIP 和统一 `SHA256SUMS.txt`。全部构建成功才公开 Release；版本标签不匹配或已公开的版本会被拒绝，避免覆盖已发布资产。也可在 Actions 中手动运行，填写已有版本标签；所有构建固定到该标签对应的提交，重试时无需移动标签。
 
 本地预览官网：`python3 -m http.server 4173 --directory docs`。本地打包：先 `bash ./build.sh`，再 `bash ./Scripts/package-release.sh`，安装包输出到忽略跟踪的 `artifacts/`。当前自动构建使用 ad-hoc 签名，不含 Apple 开发者证书或公证凭据。
 

@@ -4,6 +4,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing version tag, for example v0.2.2"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -19,27 +24,29 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
           persist-credentials: false
       - name: Validate version and tag
         id: version
         env:
-          REF_TYPE: ${{ github.ref_type }}
-          REF_NAME: ${{ github.ref_name }}
+          REF_NAME: ${{ inputs.tag || github.ref_name }}
         run: |
           python3 - <<'PY'
-          import os, plistlib, re
+          import os, plistlib, re, subprocess
           with open('Info.plist', 'rb') as source:
               version = plistlib.load(source)['CFBundleShortVersionString']
           if not re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', version):
               raise SystemExit('Info.plist must contain a stable X.Y.Z version.')
           tag = f'v{version}'
-          if os.environ['REF_TYPE'] == 'tag' and os.environ['REF_NAME'] != tag:
+          if os.environ['REF_NAME'] != tag:
               raise SystemExit(f'Tag must match Info.plist: expected {tag}')
+          commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write(f'tag={tag}\nversion={version}\n')
+              output.write(f'tag={tag}\nversion={version}\ncommit={commit}\n')
           PY
 
   build:
@@ -57,6 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          ref: ${{ needs.version.outputs.commit }}
           persist-credentials: false
       - name: Confirm native architecture
         env:
@@ -92,10 +100,11 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RELEASE_TAG: ${{ needs.version.outputs.tag }}
-      RELEASE_COMMIT: ${{ github.sha }}
+      RELEASE_COMMIT: ${{ needs.version.outputs.commit }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          ref: ${{ needs.version.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@v8.0.2
@@ -116,16 +125,16 @@ jobs:
         run: python3 ./Scripts/release-notes.py "$RELEASE_TAG" > release-notes.md
       - name: Publish complete release
         run: |
-          if git rev-parse --verify "refs/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
-            test "$(git rev-parse "${RELEASE_TAG}^{commit}")" = "$RELEASE_COMMIT" || {
-              echo 'Existing tag points to another commit; refusing to replace it.' >&2
-              exit 1
-            }
-          fi
+          test "$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")" = "$RELEASE_COMMIT" || {
+            echo 'Tag no longer points to the tested commit; refusing to publish.' >&2
+            exit 1
+          }
           if gh release view "$RELEASE_TAG" --json isDraft > release-state.json 2>/dev/null; then
             python3 -c 'import json; assert json.load(open("release-state.json"))["isDraft"], "Release already published; bump the version instead of replacing it."'
           else
-            gh release create "$RELEASE_TAG" --target "$RELEASE_COMMIT" \
+            # The existing tag fixes the source commit. Omit --target so later
+            # workflow edits on main do not require a privileged workflow token.
+            gh release create "$RELEASE_TAG" --verify-tag \
               --title "EasyMacTools $RELEASE_TAG" --notes-file release-notes.md --draft
           fi
           gh release upload "$RELEASE_TAG" artifacts/*.zip artifacts/*.dmg artifacts/SHA256SUMS.txt --clobber

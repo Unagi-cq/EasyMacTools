@@ -53,7 +53,7 @@ GitHub Actions is configured for Apple Silicon and Intel macOS builds. System UI
 
 ## Website and releases
 
-The static website lives in `docs/` and deploys to GitHub Pages when that directory changes on `main`. To release, update `CFBundleShortVersionString` and increment `CFBundleVersion` in `Info.plist`, add a matching `CHANGELOG.md` entry, commit, then push a matching tag such as `v0.2.2`. Actions tests both native architectures, packages ZIPs and DMGs, generates checksums, and publishes only after all builds pass. Manual dispatch is also supported; already published versions cannot be replaced.
+The static website lives in `docs/` and deploys to GitHub Pages when that directory changes on `main`. To release, update `CFBundleShortVersionString` and increment `CFBundleVersion` in `Info.plist`, add a matching `CHANGELOG.md` entry, commit, then push a matching tag such as `v0.2.2`. Actions tests both native architectures, packages ZIPs and DMGs, generates checksums, and publishes only after all builds pass. Manual dispatch accepts an existing version tag and builds its exact commit, allowing retries without moving tags. Already published versions cannot be replaced.
 
 Preview: `python3 -m http.server 4173 --directory docs`. Package locally after building: `bash ./Scripts/package-release.sh`. Outputs go to `artifacts/`. Automated builds are ad-hoc signed and not notarized.
 
