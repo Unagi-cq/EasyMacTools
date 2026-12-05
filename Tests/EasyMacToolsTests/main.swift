@@ -1,0 +1,119 @@
+import Foundation
+
+func cpuUsesDeltaNotLifetime() {
+    let start = CPUTicks(user: 100, system: 100, idle: 800, nice: 0)
+    let end = CPUTicks(user: 130, system: 110, idle: 860, nice: 0)
+    precondition(end.utilization(since: start) == 0.4)
+    precondition(start.utilization(since: start) == nil)
+}
+
+func cpuCounterWrap() {
+    let start = CPUTicks(user: UInt32.max - 4, system: 0, idle: 0, nice: 0)
+    let end = CPUTicks(user: 5, system: 0, idle: 10, nice: 0)
+    precondition(end.utilization(since: start) == 0.5)
+}
+
+func memoryEstimate() {
+    let reading = MemoryReading.estimate(internalPages: 500, purgeablePages: 100, wiredPages: 200,
+                                          compressedPages: 100, pageSize: 4096, physicalMemory: 4096 * 1000)
+    precondition(reading.used == 4096 * 700)
+    precondition(reading.utilization == 0.7)
+}
+
+func memoryClampedAndNoUnderflow() {
+    precondition(MemoryReading.estimate(internalPages: 1, purgeablePages: 10, wiredPages: 500,
+              compressedPages: 1, pageSize: 1, physicalMemory: 100).used == 100)
+}
+
+func selectionWrapAndReverse() {
+    var selection = SwitcherSelection()
+    selection.begin(count: 3, reverse: false)
+    precondition(selection.index == 1)
+    selection.cycle(count: 3, reverse: false)
+    precondition(selection.index == 2)
+    selection.cycle(count: 3, reverse: false)
+    precondition(selection.index == 0)
+    selection.cycle(count: 3, reverse: true)
+    precondition(selection.index == 2)
+    selection.begin(count: 4, reverse: true)
+    precondition(selection.index == 3)
+    selection.begin(count: 1, reverse: true)
+    precondition(selection.index == 0)
+}
+
+cpuUsesDeltaNotLifetime()
+cpuCounterWrap()
+memoryEstimate()
+memoryClampedAndNoUnderflow()
+selectionWrapAndReverse()
+var gate = ModifierReleaseGate()
+precondition(!gate.observe(commandDown: false))
+precondition(!gate.observe(commandDown: true))
+precondition(!gate.observe(commandDown: false))
+precondition(!gate.observe(commandDown: false))
+precondition(gate.observe(commandDown: false))
+precondition(ShortcutLeaseAction.decide(watchdogAlive: true, nativeEnabled: false) == .keep)
+precondition(ShortcutLeaseAction.decide(watchdogAlive: true, nativeEnabled: true) == .repair)
+precondition(ShortcutLeaseAction.decide(watchdogAlive: false, nativeEnabled: false) == .stop)
+// Reproduce the exact logged failure: first shortcut accepted, AX trust drops
+// immediately after app activation, second shortcut still must be accepted.
+let beforeActivation = SwitcherAccessPolicy(enabled: true, registered: true, accessibilityTrusted: true)
+let afterActivation = SwitcherAccessPolicy(enabled: true, registered: true, accessibilityTrusted: false)
+precondition(beforeActivation.registrationAction == .maintain && beforeActivation.acceptsShortcut)
+precondition(afterActivation.registrationAction == .maintain && afterActivation.acceptsShortcut)
+precondition(afterActivation.shouldShowAccessibilityHelp)
+precondition(SwitcherAccessPolicy(enabled: true, registered: false, accessibilityTrusted: false).registrationAction == .start)
+precondition(SwitcherAccessPolicy(enabled: false, registered: true, accessibilityTrusted: true).registrationAction == .stop)
+precondition(SwitcherAccessPolicy(enabled: false, registered: true, accessibilityTrusted: false).registrationAction == .stop)
+precondition(!SwitcherAccessPolicy(enabled: false, registered: true, accessibilityTrusted: false).acceptsShortcut)
+print("PASS: 8 logic tests (including AX true->false across consecutive shortcuts)")
+
+let cpuDetail = CPUTicks(user: 30, system: 10, idle: 55, nice: 5)
+    .breakdown(since: CPUTicks(user: 0, system: 0, idle: 0, nice: 0))!
+precondition(abs(cpuDetail.utilization - 0.45) < 0.000001)
+precondition(cpuDetail.user == 0.3 && cpuDetail.system == 0.1 && cpuDetail.nice == 0.05)
+let detailedMemory = MemoryReading.estimate(internalPages: 500, purgeablePages: 100, wiredPages: 200,
+                                           compressedPages: 100, pageSize: 4096, physicalMemory: 4096 * 1000,
+                                           externalPages: 20)
+precondition(detailedMemory.application == 4096 * 400)
+precondition(detailedMemory.wired == 4096 * 200 && detailedMemory.compressed == 4096 * 100)
+precondition(detailedMemory.cachedEstimate == 4096 * 120 && detailedMemory.available == 4096 * 300)
+let priorNetwork = NetworkCounters(incoming: 100, outgoing: 50)
+let newNetwork = NetworkCounters(incoming: 2100, outgoing: 1050)
+let rates = newNetwork.rates(since: priorNetwork, elapsed: 2)!
+precondition(rates.download == 1000 && rates.upload == 500)
+precondition(priorNetwork.rates(since: newNetwork, elapsed: 2) == nil)
+precondition(newNetwork.rates(since: priorNetwork, elapsed: 0) == nil)
+precondition(Preferences.modules(["memory", "cpu", "memory", "unknown"], fallback: []) == [.memory, .cpu])
+let testDomain = "com.unagi.easymactools.test.\(UUID().uuidString)"
+let defaults = UserDefaults(suiteName: testDomain)!
+let settings = Preferences(defaults: defaults)
+precondition(settings.menuModules == [.cpu, .memory])
+settings.menuModules = [.network, .battery]
+settings.dashboardModules = []
+settings.interval = 3
+settings.showIcons = false
+let reloaded = Preferences(defaults: defaults)
+precondition(reloaded.menuModules == [.network, .battery] && reloaded.dashboardModules.isEmpty)
+precondition(reloaded.interval == 3 && !reloaded.showIcons)
+settings.reset()
+precondition(Preferences(defaults: defaults).dashboardModules == MonitorModule.allCases)
+defaults.removePersistentDomain(forName: testDomain)
+print("PASS: CPU breakdown, memory categories, network delta and preferences tests")
+let monitor = SystemMonitor(preferences: settings)
+RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+if let cpu = monitor.cpu, let memory = monitor.memory {
+    precondition((0...1).contains(cpu))
+    precondition((0...1).contains(memory.utilization))
+    print("PASS: live CPU and memory sampling")
+    print("Battery: \(monitor.battery?.fraction.map { String($0) } ?? "unavailable"), network: \(monitor.network != nil ? "available" : "unavailable")")
+} else {
+    print("Live sampling unavailable in this execution environment")
+}
+
+settings.interval = 2
+precondition(monitor.interval == 2 && monitor.cpuHistory.isEmpty)
+RunLoop.main.run(until: Date().addingTimeInterval(2.2))
+precondition(monitor.cpuHistory.count <= 1)
+defaults.removePersistentDomain(forName: testDomain)
+print("PASS: live refresh interval change")
