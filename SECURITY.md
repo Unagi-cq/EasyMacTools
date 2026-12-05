@@ -1,0 +1,17 @@
+# Security policy / 安全策略
+
+EasyMacTools is in early development. The latest published version receives security fixes on a best-effort basis.
+
+## Reporting
+
+Use GitHub's Security → Report a vulnerability feature if private vulnerability reporting is enabled. Otherwise, open an issue requesting a private reporting channel without disclosing the vulnerability details or sensitive information.
+
+## Design and limitations
+
+- Monitoring and preferences stay on the Mac; no server or telemetry is used.
+- Window switching is optional and disabled by default. Accessibility access is used for window enumeration and activation, not for basic monitoring.
+- The shortcut handler registers only its own shortcuts. Local logs record lifecycle information and return codes, not arbitrary keystrokes or window titles.
+- The experimental switcher temporarily releases the native Cmd+Tab shortcut using a private macOS API, with a best-effort restoration watchdog. Restoration is not guaranteed if the OS changes or both processes terminate abnormally.
+- Default builds are ad-hoc signed and not notarized. Do not disable Gatekeeper or other global protections.
+
+If window switching behaves unexpectedly, disable the switcher and restart the app. Report the problem without exposing private information.

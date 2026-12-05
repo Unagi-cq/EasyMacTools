@@ -1,0 +1,22 @@
+.build/
+dist/
+.swiftpm/
+.DS_Store
+
+# Local configuration, credentials, packages and diagnostics
+.env
+.env.*
+!.env.example
+*.log
+*.pem
+*.p12
+*.pfx
+*.key
+*.mobileprovision
+*.provisionprofile
+*.xcuserstate
+xcuserdata/
+*.app/
+*.dmg
+*.zip
+*.xcarchive/

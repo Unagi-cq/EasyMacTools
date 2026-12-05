@@ -1,2 +1,103 @@
-# EasyMacTools
-A lightweight, native macOS toolkit for system monitoring, customizable menu bar widgets, and window switching.
+<div align="center">
+  <img src="Assets/AppIcon.png" width="120" alt="EasyMacTools icon" />
+  <h1>EasyMacTools</h1>
+  <p><strong>轻量、原生、开源的 macOS 效率工具箱。</strong></p>
+  <p>Swift · SwiftUI · AppKit · 无第三方运行时依赖</p>
+  <p><a href="README.en.md">English</a> · <a href="CHANGELOG.md">更新日志</a> · <a href="CONTRIBUTING.md">贡献指南</a> · <a href="LICENSE">MIT License</a></p>
+</div>
+
+## ✨ 功能
+
+| 模块 | 功能 |
+| --- | --- |
+| CPU | 总体使用率、用户态 / 系统态 / Nice 明细、可选历史趋势 |
+| 内存 | 已用、可用、App、联动（wired）、压缩及缓存估算 |
+| 电池 | 电量、供电方式、充电状态、剩余时间、循环次数与容量估算 |
+| 网络 | Wi-Fi / Ethernet 接口实时上传和下载速率 |
+| 菜单栏 | 自定义组件、顺序、图标、字体和显示密度 |
+| 偏好设置 | 登录启动、刷新间隔（1/2/3/5/10 秒）、独立面板组件配置 |
+| 窗口切换 | 可选的窗口级 Command+Tab 切换，最小化窗口恢复，应用级回退 |
+
+默认仅监控资源。窗口切换功能默认关闭，不使用云服务，不上传监控数据。
+
+## 🚀 快速开始
+
+- macOS 13 Ventura 或更新版本。
+- Apple Silicon 已本地测试；Intel 需通过 CI 与实际设备进一步验证。
+- 从源码构建需要 Swift 5.9+（Xcode 或 Command Line Tools）。
+
+```bash
+git clone https://github.com/Unagi-cq/EasyMacTools.git
+cd EasyMacTools
+./build.sh
+open dist/EasyMacTools.app
+```
+
+打开后点击菜单栏图标查看监控，点击齿轮进入偏好设置。
+
+> 默认构建采用 ad-hoc 签名，未进行 Apple 公证。若拥有有效签名身份，可使用 `SIGN_IDENTITY="你的签名身份" ./build.sh`。先退出旧版再更新；如果系统阻止运行，请核验来源，不要关闭全局安全保护。
+
+## 🪟 可选窗口切换器
+
+1. 在偏好设置 → 窗口切换中启用。
+2. 如需精确窗口识别，按提示在系统设置中授予辅助功能权限。
+3. 避免与其他全局快捷键工具冲突。
+
+| 快捷键 | 操作 |
+| --- | --- |
+| Command + Tab | 向前选择窗口 |
+| Command + Shift + Tab | 向后选择窗口 |
+| Command + 左 / 右方向键 | 切换选中窗口 |
+| 松开 Command 或 Enter | 确认切换 |
+| Command + Esc | 取消切换 |
+
+该功能使用私有 SkyLight API，属于实验性能力，可能随 macOS 更新失效。关闭时尝试恢复系统原生快捷键；注册失败则回退。基本资源监控无需辅助功能授权。
+
+## 🛡️ 隐私及限制
+
+- CPU 使用 Mach 计数器采样差值；内存统计是估算值，可能与活动监视器不同。
+- 电池数据取决于硬件，容量健康为估算，非系统健康诊断；台式机通常没有内置电池。
+- 网络统计启用的 en* 接口，包括局域网流量，不重复统计虚拟隧道。
+- 通过系统辅助功能 API 读取窗口，不抓取屏幕截图；部分全屏、跨桌面或第三方应用窗口可能不可见。
+- 私有快捷键 API 无法保证所有 macOS 版本兼容，恢复保护进程提供尽力恢复机制。
+- 本地日志：`~/Library/Logs/EasyMacTools/shortcuts.log`；请勿在公开 Issue 中提交含个人信息的日志。
+- 保留历史 Bundle ID `com.unagi.macpulse` 以兼容设置。不要同时运行旧 MacPulse 与新版。
+
+更多说明见 [SECURITY.md](SECURITY.md)。
+
+## 🛠️ 开发
+
+```bash
+./test.sh                   # 逻辑与实时采样检查
+./build.sh                  # 原生 App 构建与签名校验
+./Scripts/generate-icon.sh  # 可选：重新生成原创图标
+```
+
+```text
+EasyMacTools/
+├── Assets/                    # 应用图标
+├── Sources/EasyMacTools/
+│   ├── EasyMacToolsApp.swift   # 菜单栏与监控面板
+│   ├── SystemMonitor.swift     # 系统采样
+│   ├── Preferences.swift       # 偏好持久化
+│   ├── SettingsView.swift      # 设置窗口
+│   ├── GlobalShortcut.swift    # 快捷键与恢复保护
+│   ├── WindowSwitcher.swift    # 窗口切换状态及 UI
+│   ├── WindowCatalog.swift     # 窗口枚举与激活
+│   ├── SwitcherLogic.swift     # 选择逻辑
+│   └── ShortcutTrace.swift     # 本地诊断
+├── Tests/
+├── Scripts/
+├── build.sh
+└── test.sh
+```
+
+GitHub Actions 配置为在 Apple Silicon 与 Intel macOS runner 上编译并运行逻辑测试。实际窗口切换、系统授权和图形界面仍需真实设备验证。
+
+## 🤝 贡献
+
+欢迎提交 Issue、功能建议与 Pull Request，详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## 📄 许可
+
+[MIT License](LICENSE) © 2026 Unagi-cq。EasyMacTools 是独立开源项目，与 Apple 无合作或隶属关系。

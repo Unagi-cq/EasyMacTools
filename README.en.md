@@ -1,0 +1,54 @@
+<div align="center">
+  <img src="Assets/AppIcon.png" width="120" alt="EasyMacTools icon" />
+  <h1>EasyMacTools</h1>
+  <p><strong>A lightweight, native, open-source productivity toolkit for macOS.</strong></p>
+  <p><a href="README.md">简体中文</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="LICENSE">MIT License</a></p>
+</div>
+
+## Features
+
+- CPU and memory monitoring with optional history charts.
+- Battery charge, power source, estimated time, cycles and capacity.
+- Real-time upload and download rates on physical network interfaces.
+- Customizable menu bar and dashboard modules, ordering, icons, fonts and refresh intervals.
+- Login item integration and a standalone preferences window.
+- Optional window-level Command+Tab switcher, with Accessibility-based window activation and application-level fallback.
+
+Built with Swift, SwiftUI and AppKit, without third-party runtime dependencies. Monitoring and preferences stay on your Mac. Window switching is disabled by default.
+
+## Getting started
+
+Requires macOS 13+ and Swift 5.9+ (Xcode or Command Line Tools). Apple Silicon has been locally tested; Intel requires further CI and hardware validation.
+
+```bash
+git clone https://github.com/Unagi-cq/EasyMacTools.git
+cd EasyMacTools
+./build.sh
+open dist/EasyMacTools.app
+```
+
+Use the menu bar icon for metrics and the gear for settings. Builds are ad-hoc signed by default and not notarized. Review normal macOS security prompts and verify the source; do not disable global security protections. Quit the old app before replacing it.
+
+## Window switching
+
+Enable the optional switcher in Preferences → Window Switching. Grant Accessibility access only if you need window-level activation. Avoid conflicts with other shortcuts.
+
+- Command+Tab: next window; Command+Shift+Tab: previous window.
+- Command+Left/Right: change selection.
+- Release Command or press Enter: confirm.
+- Command+Esc: cancel.
+
+The switcher uses a private SkyLight API and a best-effort restoration watchdog. It is experimental: macOS updates can change behavior, and not every app, full-screen window or Space can be enumerated. The app does not capture window screenshots or arbitrary keyboard input.
+
+## Development
+
+```bash
+./test.sh
+./build.sh
+```
+
+GitHub Actions is configured for Apple Silicon and Intel macOS builds. System UI and permissions still require manual testing. See the [contribution guide](CONTRIBUTING.md) and [security policy](SECURITY.md).
+
+## License
+
+[MIT](LICENSE) © 2026 Unagi-cq. An independent project, not affiliated with Apple.
