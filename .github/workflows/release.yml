@@ -1,0 +1,133 @@
+name: Build and publish Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate version and tag
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, plistlib, re
+          with open('Info.plist', 'rb') as source:
+              version = plistlib.load(source)['CFBundleShortVersionString']
+          if not re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', version):
+              raise SystemExit('Info.plist must contain a stable X.Y.Z version.')
+          tag = f'v{version}'
+          if os.environ['REF_TYPE'] == 'tag' and os.environ['REF_NAME'] != tag:
+              raise SystemExit(f'Tag must match Info.plist: expected {tag}')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f'tag={tag}\nversion={version}\n')
+          PY
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Confirm native architecture
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          swift --version
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+      - name: Logic and sampling tests
+        run: bash ./test.sh
+      - name: Build signed application
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: bash ./build.sh
+      - name: Package and verify ZIP and DMG
+        env:
+          ARCH: ${{ matrix.arch }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+        run: bash ./Scripts/package-release.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-${{ matrix.arch }}
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ needs.version.outputs.tag }}
+      RELEASE_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: artifacts
+      - name: Verify complete asset set and create checksums
+        run: |
+          for arch in arm64 x86_64; do
+            test -s "artifacts/EasyMacTools-${RELEASE_TAG}-${arch}.zip"
+            test -s "artifacts/EasyMacTools-${RELEASE_TAG}-${arch}.dmg"
+          done
+          cd artifacts
+          sha256sum ./*.dmg ./*.zip > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+      - name: Prepare release notes
+        run: python3 ./Scripts/release-notes.py "$RELEASE_TAG" > release-notes.md
+      - name: Publish complete release
+        run: |
+          if git rev-parse --verify "refs/tags/${RELEASE_TAG}" >/dev/null 2>&1; then
+            test "$(git rev-parse "${RELEASE_TAG}^{commit}")" = "$RELEASE_COMMIT" || {
+              echo 'Existing tag points to another commit; refusing to replace it.' >&2
+              exit 1
+            }
+          fi
+          if gh release view "$RELEASE_TAG" --json isDraft > release-state.json 2>/dev/null; then
+            python3 -c 'import json; assert json.load(open("release-state.json"))["isDraft"], "Release already published; bump the version instead of replacing it."'
+          else
+            gh release create "$RELEASE_TAG" --target "$RELEASE_COMMIT" \
+              --title "EasyMacTools $RELEASE_TAG" --notes-file release-notes.md --draft
+          fi
+          gh release upload "$RELEASE_TAG" artifacts/*.zip artifacts/*.dmg artifacts/SHA256SUMS.txt --clobber
+          gh release edit "$RELEASE_TAG" --draft=false --latest --notes-file release-notes.md
+          gh release view "$RELEASE_TAG" --json url --jq '.url' >> "$GITHUB_STEP_SUMMARY"

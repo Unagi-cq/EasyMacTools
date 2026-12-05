@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://unagi-cq.github.io/EasyMacTools/sitemap.xml

@@ -1,5 +1,6 @@
 .build/
 dist/
+artifacts/
 .swiftpm/
 .DS_Store
 

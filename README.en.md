@@ -2,7 +2,7 @@
   <img src="Assets/AppIcon.png" width="120" alt="EasyMacTools icon" />
   <h1>EasyMacTools</h1>
   <p><strong>A lightweight, native, open-source productivity toolkit for macOS.</strong></p>
-  <p><a href="README.md">简体中文</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="LICENSE">MIT License</a></p>
+  <p><a href="https://unagi-cq.github.io/EasyMacTools/">Website</a> · <a href="https://github.com/Unagi-cq/EasyMacTools/releases/latest">Download</a> · <a href="README.md">简体中文</a> · <a href="CHANGELOG.md">Changelog</a> · <a href="LICENSE">MIT License</a></p>
 </div>
 
 ## Features
@@ -17,6 +17,8 @@
 Built with Swift, SwiftUI and AppKit, without third-party runtime dependencies. Monitoring and preferences stay on your Mac. Window switching is disabled by default.
 
 ## Getting started
+
+Download a DMG or ZIP from [GitHub Releases](https://github.com/Unagi-cq/EasyMacTools/releases/latest): choose `arm64` for Apple Silicon or `x86_64` for Intel. Drag the app from the DMG into Applications. Use the included `SHA256SUMS.txt` to verify downloads.
 
 Requires macOS 13+ and Swift 5.9+ (Xcode or Command Line Tools). Apple Silicon has been locally tested; Intel requires further CI and hardware validation.
 
@@ -48,6 +50,12 @@ bash ./build.sh
 ```
 
 GitHub Actions is configured for Apple Silicon and Intel macOS builds. System UI and permissions still require manual testing. See the [contribution guide](CONTRIBUTING.md) and [security policy](SECURITY.md).
+
+## Website and releases
+
+The static website lives in `docs/` and deploys to GitHub Pages when that directory changes on `main`. To release, update `CFBundleShortVersionString` and increment `CFBundleVersion` in `Info.plist`, add a matching `CHANGELOG.md` entry, commit, then push a matching tag such as `v0.2.2`. Actions tests both native architectures, packages ZIPs and DMGs, generates checksums, and publishes only after all builds pass. Manual dispatch is also supported; already published versions cannot be replaced.
+
+Preview: `python3 -m http.server 4173 --directory docs`. Package locally after building: `bash ./Scripts/package-release.sh`. Outputs go to `artifacts/`. Automated builds are ad-hoc signed and not notarized.
 
 ## License
 

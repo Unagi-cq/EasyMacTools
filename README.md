@@ -3,7 +3,7 @@
   <h1>EasyMacTools</h1>
   <p><strong>轻量、原生、开源的 macOS 效率工具箱。</strong></p>
   <p>Swift · SwiftUI · AppKit · 无第三方运行时依赖</p>
-  <p><a href="README.en.md">English</a> · <a href="CHANGELOG.md">更新日志</a> · <a href="CONTRIBUTING.md">贡献指南</a> · <a href="LICENSE">MIT License</a></p>
+  <p><a href="https://unagi-cq.github.io/EasyMacTools/">产品官网</a> · <a href="https://github.com/Unagi-cq/EasyMacTools/releases/latest">下载最新版</a> · <a href="README.en.md">English</a> · <a href="CHANGELOG.md">更新日志</a> · <a href="CONTRIBUTING.md">贡献指南</a> · <a href="LICENSE">MIT License</a></p>
 </div>
 
 ## ✨ 功能
@@ -21,6 +21,8 @@
 默认仅监控资源。窗口切换功能默认关闭，不使用云服务，不上传监控数据。
 
 ## 🚀 快速开始
+
+从 [GitHub Releases](https://github.com/Unagi-cq/EasyMacTools/releases/latest) 下载适合芯片的 DMG 或 ZIP：M 系列选择 `arm64`，Intel 选择 `x86_64`。打开 DMG 后将 App 拖入「应用程序」。可使用随附的 `SHA256SUMS.txt` 校验下载。
 
 - macOS 13 Ventura 或更新版本。
 - Apple Silicon 已本地测试；Intel 需通过 CI 与实际设备进一步验证。
@@ -93,6 +95,21 @@ EasyMacTools/
 ```
 
 GitHub Actions 配置为在 Apple Silicon 与 Intel macOS runner 上编译并运行逻辑测试。实际窗口切换、系统授权和图形界面仍需真实设备验证。
+
+## 📦 官网与自动发布
+
+- 官网源码在 `docs/`。推送该目录的变更到 `main` 后，`Deploy product website` 工作流自动部署到 [GitHub Pages](https://unagi-cq.github.io/EasyMacTools/)。
+- 发布版本时，先更新 `Info.plist` 中的 `CFBundleShortVersionString`、递增 `CFBundleVersion`，并在 `CHANGELOG.md` 添加对应版本说明。提交后推送与版本一致的标签：
+
+```bash
+git push origin main
+git tag v0.2.2                  # 示例：须与 Info.plist 的 0.2.2 一致
+git push origin v0.2.2
+```
+
+`Build and publish Release` 将在 Apple Silicon 和 Intel runner 上运行测试、构建并校验 App，再生成两个架构的 DMG、ZIP 和统一 `SHA256SUMS.txt`。全部构建成功才公开 Release；版本标签不匹配或已公开的版本会被拒绝，避免覆盖已发布资产。支持在 Actions 中手动运行，使用所选分支/标签中的版本。
+
+本地预览官网：`python3 -m http.server 4173 --directory docs`。本地打包：先 `bash ./build.sh`，再 `bash ./Scripts/package-release.sh`，安装包输出到忽略跟踪的 `artifacts/`。当前自动构建使用 ad-hoc 签名，不含 Apple 开发者证书或公证凭据。
 
 ## 🤝 贡献
 
