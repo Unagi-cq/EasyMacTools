@@ -10,7 +10,7 @@ if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
 
 changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
 entry = re.search(
-    rf"^## {re.escape(tag)}(?:[^\n]*)\n(.*?)(?=^## |\Z)",
+    rf"^## {re.escape(tag)}(?=\s|$)(?:[^\n]*)\n(.*?)(?=^## |\Z)",
     changelog,
     flags=re.MULTILINE | re.DOTALL,
 )
