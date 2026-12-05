@@ -2,8 +2,8 @@
 
 ## Testing / 测试
 
-- [ ] `./test.sh` passes
-- [ ] `./build.sh` succeeds
+- [ ] `bash ./test.sh` passes
+- [ ] `bash ./build.sh` succeeds
 - [ ] UI changes tested on macOS, if applicable
 - [ ] Shortcut changes tested with the switcher enabled and disabled, if applicable
 
