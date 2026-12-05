@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 func cpuUsesDeltaNotLifetime() {
     let start = CPUTicks(user: 100, system: 100, idle: 800, nice: 0)
@@ -67,6 +68,25 @@ precondition(SwitcherAccessPolicy(enabled: false, registered: true, accessibilit
 precondition(SwitcherAccessPolicy(enabled: false, registered: true, accessibilityTrusted: false).registrationAction == .stop)
 precondition(!SwitcherAccessPolicy(enabled: false, registered: true, accessibilityTrusted: false).acceptsShortcut)
 print("PASS: 8 logic tests (including AX true->false across consecutive shortcuts)")
+
+// Two Chrome windows can have identical titles and overlapping frames. Their
+// WindowServer IDs must stay distinct, and AX matching must be one-to-one.
+let chromeRect = CGRect(x: 50, y: 50, width: 1100, height: 800)
+let chromeWindows = [
+    WindowRecord(id: 101, pid: 42, title: "新标签页", bounds: chromeRect, onScreen: true, rank: 0),
+    WindowRecord(id: 102, pid: 42, title: "新标签页", bounds: chromeRect, onScreen: true, rank: 1)
+]
+precondition(Set(chromeWindows.map(\.identity)).count == 2)
+precondition(WindowMatching.match(id: 101, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: [])?.id == 101)
+precondition(WindowMatching.match(id: 102, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: [101])?.id == 102)
+precondition(WindowMatching.match(id: 101, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: [101]) == nil)
+precondition(WindowMatching.match(id: nil, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: []) == nil)
+precondition(WindowMatching.match(id: nil, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: [101])?.id == 102)
+let movedChrome = WindowRecord(id: 103, pid: 42, title: "另一个窗口", bounds: chromeRect.offsetBy(dx: 300, dy: 100), onScreen: false, rank: 2)
+precondition(WindowMatching.match(id: nil, title: "", bounds: movedChrome.bounds, records: chromeWindows + [movedChrome], used: [])?.id == 103)
+precondition(WindowMatching.match(id: nil, title: "另一个窗口", bounds: nil, records: [movedChrome], used: [])?.id == 103)
+precondition(WindowMatching.match(id: 999, title: "另一个窗口", bounds: movedChrome.bounds, records: [movedChrome], used: []) == nil)
+print("PASS: independent Chrome IDs, overlapping/duplicate titles, one-to-one and offscreen window matching")
 
 let cpuDetail = CPUTicks(user: 30, system: 10, idle: 55, nice: 5)
     .breakdown(since: CPUTicks(user: 0, system: 0, idle: 0, nice: 0))!

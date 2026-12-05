@@ -44,8 +44,8 @@ Download `SHA256SUMS.txt` and all four packages into one directory, then run:
 shasum -a 256 -c SHA256SUMS.txt
 ```
 
-基础监控不需要辅助功能权限。可选窗口切换默认关闭，使用私有系统 API，可能随 macOS 更新变化。
-Monitoring needs no Accessibility access. Optional window switching is disabled by default and uses a private system API.
+基础监控不需要辅助功能权限。精确窗口切换需要辅助功能授权；画面预览需要屏幕录制授权。画面仅在切换时读取并暂存内存，不保存、不上传、不采集音频；部分系统授权后需重启 App。可选切换器使用私有系统 API，可能随 macOS 更新变化。
+Monitoring needs no Accessibility access. Precise switching requires Accessibility; previews require Screen Recording. Frames exist only in memory while switching, with no storage, uploads or audio. Relaunch after granting permission if required by macOS. Optional switching uses private system APIs.
 
 [产品官网 / Website](https://unagi-cq.github.io/EasyMacTools/) · [反馈问题 / Issues](https://github.com/Unagi-cq/EasyMacTools/issues)
 """)

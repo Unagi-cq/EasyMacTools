@@ -7,6 +7,9 @@ import os
 final class WindowSwitcher: ObservableObject {
     @Published private(set) var enabled = UserDefaults.standard.bool(forKey: "switcherEnabled")
     @Published private(set) var trusted = AXIsProcessTrusted()
+    let previews = WindowPreviewStore()
+    @Published private(set) var previewsEnabled = UserDefaults.standard.object(forKey: "switcherPreviewsEnabled") as? Bool ?? true
+    @Published private(set) var screenRecording = CGPreflightScreenCaptureAccess()
     @Published private(set) var inputMonitoring = CGPreflightListenEventAccess()
     @Published private(set) var listenerDetail = "尚未启动"
     @Published private(set) var shortcutCount = 0
@@ -22,7 +25,13 @@ final class WindowSwitcher: ObservableObject {
     var applicationPath: String { Bundle.main.bundleURL.path }
     @Published private(set) var listening = false
     @Published private(set) var targets: [SwitchTarget] = []
-    @Published private(set) var selected = 0
+    @Published private(set) var selected = 0 {
+        didSet {
+            if active, previewsEnabled, screenRecording, targets.indices.contains(selected) {
+                previews.prioritize(targets[selected])
+            }
+        }
+    }
 
     private var selection = SwitcherSelection()
     private var cache: [SwitchTarget] = []
@@ -30,6 +39,7 @@ final class WindowSwitcher: ObservableObject {
     private var generation = 0
     private var active = false
     private let globalShortcut = GlobalShortcut()
+    private var previewTimer: Timer?
     private var releaseTimer: Timer?
     private var releaseGate = ModifierReleaseGate()
     private var maintenanceTimer: Timer?
@@ -68,6 +78,7 @@ final class WindowSwitcher: ObservableObject {
         timer?.invalidate()
         if let workspaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver) }
         releaseTimer?.invalidate()
+        previewTimer?.invalidate()
         maintenanceTimer?.invalidate()
         if let quitObserver { NotificationCenter.default.removeObserver(quitObserver) }
         globalShortcut.stop()
@@ -78,6 +89,22 @@ final class WindowSwitcher: ObservableObject {
         UserDefaults.standard.set(value, forKey: "switcherEnabled")
         if value { lastRegistrationAttempt = .distantPast; updatePermission() }
         else { uninstallShortcut(reason: "user disabled switcher"); listenerDetail = "已关闭" }
+    }
+
+    func setPreviewsEnabled(_ value: Bool) {
+        previewsEnabled = value
+        UserDefaults.standard.set(value, forKey: "switcherPreviewsEnabled")
+        if active { previews.begin(targets: targets, selected: selected, allowed: value) }
+        else { previews.cancel() }
+    }
+
+    func requestScreenRecording() {
+        finish(commit: false)
+        _ = CGRequestScreenCaptureAccess()
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+        refreshPermissions()
     }
 
     func requestAccessibility() {
@@ -114,6 +141,11 @@ final class WindowSwitcher: ObservableObject {
         if trusted != axAvailable {
             trusted = axAvailable
             ShortcutTrace.write("AX process trust changed: \(axAvailable); Carbon remains \(listening ? "registered" : "unregistered")")
+        }
+        let screenAllowed = CGPreflightScreenCaptureAccess()
+        if screenRecording != screenAllowed {
+            screenRecording = screenAllowed
+            if active { previews.begin(targets: targets, selected: selected, allowed: previewsEnabled && screenAllowed) }
         }
         let inputAllowed = CGPreflightListenEventAccess()
         if inputMonitoring != inputAllowed { inputMonitoring = inputAllowed }
@@ -205,6 +237,11 @@ final class WindowSwitcher: ObservableObject {
                 self.cacheRefreshInProgress = false
                 if self.enabled, self.generation == version {
                     self.cache = result.targets
+                    if self.active {
+                        // Enrich titles/AX handles without moving the user's selection.
+                        let fresh = Dictionary(result.targets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                        self.targets = self.targets.map { fresh[$0.id] ?? $0 }
+                    }
                     let detail = result.windowCount > 0
                         ? "已读取 \(result.windowCount) 个窗口 · \(result.appFallbackCount) 个应用级备选"
                         : "应用级切换 · 系统未提供可读取窗口"
@@ -220,26 +257,8 @@ final class WindowSwitcher: ObservableObject {
     }
 
     private func initialTargets() -> [SwitchTarget] {
-        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let own = ProcessInfo.processInfo.processIdentifier
-        let current = cache.filter { !$0.app.isTerminated }
-        if !current.isEmpty {
-            // The frontmost app may have changed since the last background scan.
-            if current.first?.app.processIdentifier != front,
-               let index = current.firstIndex(where: { $0.app.processIdentifier == front }) {
-                var ordered = current
-                ordered.insert(ordered.remove(at: index), at: 0)
-                return ordered
-            }
-            return current
-        }
-        // Cold start: provide a usable app switcher while the window inventory loads.
-        let apps = NSWorkspace.shared.runningApplications.filter {
-            $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != own
-        }
-        return apps.sorted { ($0.processIdentifier == front ? 0 : 1) < ($1.processIdentifier == front ? 0 : 1) }
-            .map { SwitchTarget(id: "\($0.processIdentifier):app", app: $0,
-                               title: $0.localizedName ?? "未知应用", window: nil, minimized: false, bounds: nil) }
+        WindowCatalog.quickTargets(apps: NSWorkspace.shared.runningApplications, cached: cache,
+            frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier)
     }
 
     private func handleShortcut(_ id: UInt32) {
@@ -275,6 +294,14 @@ final class WindowSwitcher: ObservableObject {
                 releaseTimer = timer
                 RunLoop.main.add(timer, forMode: .common)
                 showPanel()
+                previews.begin(targets: targets, selected: selected, allowed: previewsEnabled && screenRecording)
+                let previewTimer = Timer(timeInterval: 0.9, repeats: true) { [weak self] _ in
+                    guard let self, self.active, self.previewsEnabled, self.screenRecording,
+                          self.targets.indices.contains(self.selected) else { return }
+                    self.previews.prioritize(self.targets[self.selected])
+                }
+                self.previewTimer = previewTimer
+                RunLoop.main.add(previewTimer, forMode: .common)
             } else {
                 selection.cycle(count: targets.count, reverse: id == 2)
                 selected = selection.index
@@ -302,6 +329,9 @@ final class WindowSwitcher: ObservableObject {
         guard active else { return }
         let target = commit && targets.indices.contains(selected) ? targets[selected] : nil
         active = false
+        previewTimer?.invalidate()
+        previewTimer = nil
+        previews.cancel()
         lastSwitchResult = commit ? (target == nil ? "没有可切换窗口" : "已提交窗口切换") : "已取消选择"
         log.debug("Overlay finished; commit=\(commit)")
         ShortcutTrace.write("overlay finished commit=\(commit)")
@@ -335,6 +365,7 @@ final class WindowSwitcher: ObservableObject {
             let newPanel = NSPanel(contentRect: .zero,
                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             newPanel.isOpaque = false
+            newPanel.title = "EasyMacTools · 窗口切换"
             newPanel.backgroundColor = .clear
             newPanel.hasShadow = true
             newPanel.level = .floating
@@ -348,8 +379,8 @@ final class WindowSwitcher: ObservableObject {
         let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) })
             ?? NSScreen.main
         let frame = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 900, height: 600)
-        let width = min(780, frame.width - 32)
-        let height = min(440, frame.height - 32)
+        let width = min(1000, frame.width - 32)
+        let height = min(680, frame.height - 32)
         panel.setFrame(NSRect(x: frame.midX - width / 2, y: frame.midY - height / 2,
                               width: width, height: height), display: true)
         panel.orderFrontRegardless()
@@ -358,57 +389,114 @@ final class WindowSwitcher: ObservableObject {
 
 struct SwitcherView: View {
     @ObservedObject var switcher: WindowSwitcher
-    private let columns = [GridItem(.adaptive(minimum: 170, maximum: 230), spacing: 10)]
+    private let columns = [GridItem(.adaptive(minimum: 180, maximum: 260), spacing: 10)]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("窗口切换").font(.title2.weight(.semibold))
-                    Text("\(switcher.targets.count) 个窗口或应用").font(.caption).foregroundStyle(.secondary)
+        GeometryReader { geometry in
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("窗口切换").font(.title2.weight(.semibold))
+                        Text("\(switcher.targets.filter(\.isWindow).count) 个独立窗口 · \(switcher.targets.filter { !$0.isWindow }.count) 个应用级备选")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text("⌘ Tab").font(.system(.callout, design: .monospaced)).padding(8)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
                 }
-                Spacer()
-                Text("⌘ Tab").font(.system(.callout, design: .monospaced)).padding(8)
-                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-            }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVGrid(columns: columns, spacing: 10) {
-                        ForEach(Array(switcher.targets.enumerated()), id: \.element.id) { index, target in
-                            Button { switcher.choose(index) } label: {
-                                VStack(alignment: .leading, spacing: 9) {
-                                    HStack {
-                                        Image(nsImage: target.app.icon ?? NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)!)
-                                            .resizable().aspectRatio(contentMode: .fit).frame(width: 34, height: 34)
-                                        Spacer()
-                                        if target.minimized { Image(systemName: "minus.rectangle").foregroundStyle(.secondary) }
-                                        if index == switcher.selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor) }
+                if switcher.targets.indices.contains(switcher.selected) {
+                    let target = switcher.targets[switcher.selected]
+                    HStack(spacing: 20) {
+                        WindowPreviewView(switcher: switcher, store: switcher.previews, target: target, large: true)
+                            .frame(width: max(180, (geometry.size.width - 56) * 0.53), height: min(220, geometry.size.height * 0.34))
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 9) {
+                                Image(nsImage: target.app.icon ?? NSImage()).resizable().aspectRatio(contentMode: .fit).frame(width: 28, height: 28)
+                                Text(target.appName).font(.headline)
+                            }
+                            Text(target.title).font(.title3.weight(.medium)).lineLimit(3)
+                            if target.minimized { Label("已最小化 · 切换时恢复", systemImage: "minus.rectangle").font(.caption).foregroundStyle(.secondary) }
+                            if switcher.previewsEnabled && !switcher.screenRecording {
+                                Text("允许屏幕录制后显示窗口画面。预览仅在切换时读取，保存在内存中。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                Button("授权窗口画面预览") { switcher.requestScreenRecording() }
+                            }
+                            if !switcher.trusted {
+                                Text("精确切换到同一应用的不同窗口需要辅助功能权限。")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                Divider()
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVGrid(columns: columns, spacing: 10) {
+                            ForEach(Array(switcher.targets.enumerated()), id: \.element.id) { index, target in
+                                Button { switcher.choose(index) } label: {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        WindowPreviewView(switcher: switcher, store: switcher.previews, target: target, large: false)
+                                            .frame(height: 100)
+                                        HStack(spacing: 6) {
+                                            Image(nsImage: target.app.icon ?? NSImage()).resizable().aspectRatio(contentMode: .fit).frame(width: 20, height: 20)
+                                            Text(target.title).font(.callout.weight(.medium)).lineLimit(1)
+                                            Spacer(minLength: 0)
+                                            if index == switcher.selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor) }
+                                        }
+                                        Text(target.appName + (target.minimized ? " · 已最小化" : (target.isWindow ? "" : " · 应用级备选")))
+                                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                     }
-                                    Text(target.title).font(.callout.weight(.medium)).lineLimit(2)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    Text(target.appName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                                .frame(height: 100, alignment: .topLeading).padding(10)
-                                .background(index == switcher.selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.055),
-                                            in: RoundedRectangle(cornerRadius: 12))
-                                .overlay(RoundedRectangle(cornerRadius: 12)
-                                    .strokeBorder(index == switcher.selected ? Color.accentColor : .clear, lineWidth: 2))
-                            }.buttonStyle(.plain).id(index)
-                        }
-                    }.padding(2)
+                                    .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(index == switcher.selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+                                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(index == switcher.selected ? Color.accentColor : .clear, lineWidth: 2))
+                                }.buttonStyle(.plain).id(index)
+                                 .accessibilityLabel("\(target.appName)，\(target.title)，第 \(index + 1) 项")
+                            }
+                        }.padding(2)
+                    }
+                    .onAppear { proxy.scrollTo(switcher.selected, anchor: .center) }
+                    .onChange(of: switcher.selected) { index in proxy.scrollTo(index, anchor: .center) }
                 }
-                .onAppear { proxy.scrollTo(switcher.selected, anchor: .center) }
-                .onChange(of: switcher.selected) { index in
-                    proxy.scrollTo(index, anchor: .center)
-                }
+                Divider()
+                Text("Tab 下一窗口  ·  Shift 反向  ·  松开 Command / Enter 确认  ·  Esc 取消")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            Divider()
-            Text("Tab 下一窗口  ·  Shift 反向  ·  松开 Command / Enter 确认  ·  Esc 取消")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
-        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.primary.opacity(0.13)))
-        .padding(6)
+            .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.primary.opacity(0.13)))
+        }.padding(6)
+    }
+}
+
+private struct WindowPreviewView: View {
+    @ObservedObject var switcher: WindowSwitcher
+    @ObservedObject var store: WindowPreviewStore
+    let target: SwitchTarget
+    let large: Bool
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 9).fill(Color.black.opacity(0.12))
+            if let image = store.images[target.id] {
+                Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                    .accessibilityLabel("\(target.title)的窗口画面预览")
+            } else {
+                VStack(spacing: 7) {
+                    Image(nsImage: target.app.icon ?? NSImage()).resizable().aspectRatio(contentMode: .fit)
+                        .frame(width: large ? 42 : 28, height: large ? 42 : 28)
+                    Text(placeholder).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        .lineLimit(large ? 3 : 2)
+                }.padding(10)
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity).clipShape(RoundedRectangle(cornerRadius: 9))
+    }
+    private var placeholder: String {
+        if !target.isWindow { return "应用级备选" }
+        if !switcher.previewsEnabled { return "窗口画面预览已关闭" }
+        if !switcher.screenRecording { return "需要屏幕录制权限" }
+        if target.windowID == nil { return "此窗口暂无可用画面" }
+        if !store.notice.isEmpty { return store.notice }
+        if store.unavailable.contains(target.id) { return target.minimized ? "最小化窗口暂无画面" : "此窗口暂时无法预览" }
+        return "正在读取画面…"
     }
 }

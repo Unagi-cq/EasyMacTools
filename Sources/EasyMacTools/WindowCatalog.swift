@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Darwin
 
 struct SwitchTarget: Identifiable {
     let id: String
@@ -8,8 +9,9 @@ struct SwitchTarget: Identifiable {
     let window: AXUIElement?
     let minimized: Bool
     let bounds: CGRect?
-
+    var windowID: CGWindowID? = nil
     var appName: String { app.localizedName ?? "未知应用" }
+    var isWindow: Bool { window != nil || windowID != nil }
 }
 
 struct WindowInventory {
@@ -23,11 +25,10 @@ struct WindowFocusResult {
     let activated: Bool
     let raiseStatus: Int32?
     let focusedStatus: Int32?
-
     var message: String {
         if raiseStatus == 0 || focusedStatus == 0 { return "已请求精确窗口切换" }
-        if activated { return "已切换应用（窗口级操作不可用时回退）" }
-        return "目标应用已退出或无法激活"
+        if activated { return "已切换应用；精确窗口定位需要可用的辅助功能权限" }
+        return "目标窗口已关闭或应用无法激活"
     }
     var trace: String {
         "appActivated=\(activated), AXRaise=\(raiseStatus.map(String.init) ?? "n/a"), AXFocus=\(focusedStatus.map(String.init) ?? "n/a")"
@@ -35,6 +36,18 @@ struct WindowFocusResult {
 }
 
 enum WindowCatalog {
+    // Optional private bridge for exact AX/WindowServer identity. Resolve at
+    // runtime and fall back to public geometry/title matching if unavailable.
+    private typealias GetWindowID = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> Int32
+    private static let getWindowID: GetWindowID? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow") else { return nil }
+        return unsafeBitCast(symbol, to: GetWindowID.self)
+    }()
+    private static func identifier(_ window: AXUIElement) -> CGWindowID? {
+        var id: CGWindowID = 0
+        guard let getWindowID, getWindowID(window, &id) == 0, id != 0 else { return nil }
+        return id
+    }
     private static func attribute<T>(_ element: AXUIElement, _ name: String) -> T? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
@@ -45,82 +58,144 @@ enum WindowCatalog {
               let size: AXValue = attribute(element, kAXSizeAttribute) else { return nil }
         var point = CGPoint.zero
         var dimensions = CGSize.zero
-        guard AXValueGetValue(position, .cgPoint, &point),
-              AXValueGetValue(size, .cgSize, &dimensions) else { return nil }
+        guard AXValueGetValue(position, .cgPoint, &point), AXValueGetValue(size, .cgSize, &dimensions) else { return nil }
         return CGRect(origin: point, size: dimensions)
     }
 
-    static func collect(apps: [NSRunningApplication], frontPID: pid_t?) -> WindowInventory {
-        let ownPID = ProcessInfo.processInfo.processIdentifier
-        let visible = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-            as? [[String: Any]] ?? []
-        let ordered = visible.compactMap { info -> (pid_t, CGRect)? in
-            guard let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+    static func records() -> [WindowRecord] {
+        let infos = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return infos.enumerated().compactMap { rank, info in
+            guard let id = info[kCGWindowNumber as String] as? UInt32, id != 0,
+                  let pid = info[kCGWindowOwnerPID as String] as? Int32,
                   let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
                   let data = info[kCGWindowBounds as String] as? [String: Any],
-                  let rect = CGRect(dictionaryRepresentation: data as CFDictionary) else { return nil }
-            return (pid, rect)
+                  let rect = CGRect(dictionaryRepresentation: data as CFDictionary), rect.width >= 40, rect.height >= 40,
+                  (info[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { return nil }
+            return WindowRecord(id: id, pid: pid, title: info[kCGWindowName as String] as? String ?? "", bounds: rect,
+                onScreen: info[kCGWindowIsOnscreen as String] as? Bool ?? false, rank: rank)
         }
-        let apps = apps.filter { $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != ownPID }
+    }
+    private static func regularApps(_ apps: [NSRunningApplication]) -> [NSRunningApplication] {
+        apps.filter { $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+    }
+    private static func target(_ record: WindowRecord, app: NSRunningApplication, cached: SwitchTarget? = nil, number: Int) -> SwitchTarget {
+        SwitchTarget(id: record.identity, app: app,
+            title: !record.title.isEmpty ? record.title : (cached?.title ?? "\(app.localizedName ?? "应用") · 窗口 \(number)"),
+            window: cached?.window, minimized: cached?.minimized ?? false, bounds: record.bounds, windowID: record.id)
+    }
+
+    // First keypress always sees the current independent windows, even before AX
+    // inventory finishes. The app fallback is used only when neither source has windows.
+    static func quickTargets(apps: [NSRunningApplication], cached: [SwitchTarget], frontPID: pid_t?) -> [SwitchTarget] {
+        let records = records()
+        var result: [SwitchTarget] = []
+        for app in regularApps(apps) {
+            let current = records.filter { $0.pid == app.processIdentifier }
+            let prior = cached.filter { $0.app.processIdentifier == app.processIdentifier }
+            for (index, record) in current.enumerated() {
+                result.append(target(record, app: app, cached: prior.first { $0.windowID == record.id }, number: index + 1))
+            }
+            let visibleIDs = Set(current.map(\.id))
+            let axOnly = prior.filter {
+                $0.window != nil && ($0.windowID == nil || ($0.minimized && !visibleIDs.contains($0.windowID!)))
+            }
+            result += axOnly
+            if current.isEmpty && axOnly.isEmpty {
+                result.append(SwitchTarget(id: "\(app.processIdentifier):app", app: app,
+                    title: app.localizedName ?? "未知应用", window: nil, minimized: false, bounds: nil))
+            }
+        }
+        let ranks = Dictionary(records.map { ($0.identity, $0.rank + ($0.onScreen ? 0 : 10000)) }, uniquingKeysWith: min)
+        result.sort { (ranks[$0.id] ?? 20000) < (ranks[$1.id] ?? 20000) }
+        if let index = result.firstIndex(where: { $0.app.processIdentifier == frontPID }) {
+            result.insert(result.remove(at: index), at: 0)
+        }
+        return result
+    }
+
+    static func collect(apps: [NSRunningApplication], frontPID: pid_t?) -> WindowInventory {
+        let records = records()
         var result: [(SwitchTarget, Int)] = []
         var statuses: [Int32: Int] = [:]
-        for (appIndex, app) in apps.enumerated() {
+        for (appIndex, app) in regularApps(apps).enumerated() {
             let pid = app.processIdentifier
+            let appRecords = records.filter { $0.pid == pid }
             let element = AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(element, 0.15)
-            // AX itself is the authorization boundary. Never infer access from
-            // the frontmost application's identity; use the actual query result.
-            var windowValue: CFTypeRef?
-            let queryStatus = AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &windowValue)
-            statuses[queryStatus.rawValue, default: 0] += 1
-            let windows = queryStatus == .success ? windowValue as? [AXUIElement] : nil
-            let focused: AXUIElement? = windows != nil ? attribute(element, kAXFocusedWindowAttribute) : nil
-            if let windows {
-                for (index, window) in windows.enumerated() {
-                    let role: String? = attribute(window, kAXRoleAttribute)
-                    let subrole: String? = attribute(window, kAXSubroleAttribute)
-                    guard role == kAXWindowRole, subrole != kAXSystemDialogSubrole else { continue }
-                    let title: String = attribute(window, kAXTitleAttribute) ?? ""
-                    let minimized: Bool = attribute(window, kAXMinimizedAttribute) ?? false
-                    let rect = bounds(window)
-                    let rank = ordered.firstIndex { entry in
-                        guard entry.0 == pid, let rect else { return false }
-                        return abs(entry.1.minX - rect.minX) < 4 && abs(entry.1.minY - rect.minY) < 4
-                            && abs(entry.1.width - rect.width) < 8 && abs(entry.1.height - rect.height) < 8
-                    }
-                    let isFront = pid == frontPID && focused.map { CFEqual($0, window) } == true
-                    let target = SwitchTarget(id: "\(pid):\(index)", app: app,
-                        title: title.isEmpty ? (app.localizedName ?? "无标题窗口") : title,
-                        window: window, minimized: minimized, bounds: rect)
-                    result.append((target, isFront ? -1 : (rank ?? 10000 + appIndex * 100 + index)))
+            AXUIElementSetMessagingTimeout(element, 0.4)
+            var value: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &value)
+            statuses[status.rawValue, default: 0] += 1
+            let windows = status == .success ? value as? [AXUIElement] ?? [] : []
+            let focused: AXUIElement? = windows.isEmpty ? nil : attribute(element, kAXFocusedWindowAttribute)
+            var used: Set<UInt32> = []
+            var seenAX: [AXUIElement] = []
+            var appTargets = 0
+            for (index, window) in windows.enumerated() {
+                let role: String? = attribute(window, kAXRoleAttribute)
+                let subrole: String? = attribute(window, kAXSubroleAttribute)
+                guard role == kAXWindowRole, subrole != kAXSystemDialogSubrole,
+                      !seenAX.contains(where: { CFEqual($0, window) }) else { continue }
+                seenAX.append(window)
+                let title: String = attribute(window, kAXTitleAttribute) ?? ""
+                let minimized: Bool = attribute(window, kAXMinimizedAttribute) ?? false
+                let rect = bounds(window)
+                let exactID = identifier(window)
+                let record = WindowMatching.match(id: exactID, title: title, bounds: rect, records: appRecords, used: used)
+                let id = record?.id ?? exactID
+                if id == nil, !minimized, appRecords.contains(where: { WindowMatching.sameBounds($0.bounds, rect) }) {
+                    // Ambiguous AX windows are represented by their independent
+                    // WindowServer rows, rather than duplicated or guessed.
+                    continue
                 }
-            } else {
-                // Some apps do not expose AX windows. Keep an app-level fallback, not a fake window.
-                result.append((SwitchTarget(id: "\(pid):app", app: app,
-                    title: app.localizedName ?? "未知应用", window: nil,
-                    minimized: false, bounds: nil), pid == frontPID ? -1 : 20000 + appIndex))
+                if let id { guard used.insert(id).inserted else { continue } }
+                let target = SwitchTarget(id: id.map { "\(pid):window:\($0)" } ?? "\(pid):ax:\(CFHash(window))", app: app,
+                    title: title.isEmpty ? "\(app.localizedName ?? "应用") · 窗口 \(index + 1)" : title,
+                    window: window, minimized: minimized, bounds: rect ?? record?.bounds, windowID: id)
+                let isFront = pid == frontPID && focused.map { CFEqual($0, window) } == true
+                result.append((target, isFront ? -1 : (record.map { $0.rank + ($0.onScreen ? 0 : 10000) } ?? 15000 + appIndex * 100 + index)))
+                appTargets += 1
+            }
+            // Include missing windows even if AX returned a partial success.
+            for (index, record) in appRecords.enumerated() where !used.contains(record.id) {
+                result.append((target(record, app: app, number: index + 1), record.rank + (record.onScreen ? 0 : 10000)))
+                appTargets += 1
+            }
+            if appTargets == 0 {
+                result.append((SwitchTarget(id: "\(pid):app", app: app, title: app.localizedName ?? "未知应用",
+                    window: nil, minimized: false, bounds: nil), pid == frontPID ? -1 : 20000 + appIndex))
             }
         }
         let targets = result.sorted { $0.1 < $1.1 }.map(\.0)
-        let count = targets.filter { $0.window != nil }.count
+        let count = targets.filter(\.isWindow).count
         let summary = statuses.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: ",")
-        return WindowInventory(targets: targets, windowCount: count,
-                               appFallbackCount: targets.count - count, statusSummary: summary)
+        return WindowInventory(targets: targets, windowCount: count, appFallbackCount: targets.count - count, statusSummary: summary)
     }
 
     static func focus(_ target: SwitchTarget) -> WindowFocusResult {
-        guard !target.app.isTerminated else {
-            return WindowFocusResult(activated: false, raiseStatus: nil, focusedStatus: nil)
+        guard !target.app.isTerminated else { return WindowFocusResult(activated: false, raiseStatus: nil, focusedStatus: nil) }
+        let appElement = AXUIElementCreateApplication(target.app.processIdentifier)
+        AXUIElementSetMessagingTimeout(appElement, 0.5)
+        let current: [AXUIElement] = attribute(appElement, kAXWindowsAttribute) ?? []
+        var window = target.window
+        if window == nil, let id = target.windowID {
+            window = current.first { identifier($0) == id }
+            if window == nil {
+                let matches = current.filter { candidate in
+                    let title: String = attribute(candidate, kAXTitleAttribute) ?? ""
+                    let record = WindowRecord(id: id, pid: target.app.processIdentifier, title: target.title,
+                        bounds: target.bounds ?? .zero, onScreen: true, rank: 0)
+                    return WindowMatching.match(id: nil, title: title, bounds: bounds(candidate), records: [record], used: []) != nil
+                }
+                if matches.count == 1 { window = matches[0] }
+            }
         }
         target.app.unhide()
-        if let window = target.window, target.minimized {
-            AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
-        }
+        if let window { AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
         let activated = target.app.activate(options: [.activateIgnoringOtherApps])
-        if let window = target.window {
+        if let window {
+            AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+            let focus = AXUIElementSetAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, window)
             let raise = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-            let focus = AXUIElementSetAttributeValue(AXUIElementCreateApplication(target.app.processIdentifier),
-                                                    kAXFocusedWindowAttribute as CFString, window)
             return WindowFocusResult(activated: activated, raiseStatus: raise.rawValue, focusedStatus: focus.rawValue)
         }
         return WindowFocusResult(activated: activated, raiseStatus: nil, focusedStatus: nil)

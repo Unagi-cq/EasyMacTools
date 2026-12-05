@@ -213,6 +213,15 @@ struct SettingsView: View {
                 }
                 Button("重新检测") { switcher.refreshPermissions() }
             }
+            section("窗口画面预览", subtitle: "切换时显示窗口缩略图和选中窗口的大图；画面不保存到磁盘，不上传。") {
+                Toggle("显示窗口画面预览", isOn: Binding(get: { switcher.previewsEnabled }, set: { switcher.setPreviewsEnabled($0) }))
+                statusRow("屏幕录制", switcher.screenRecording ? "已授权" : "未授权（仅影响画面预览）", color: switcher.screenRecording ? .green : .orange)
+                if !switcher.screenRecording {
+                    Button("授权屏幕录制") { switcher.requestScreenRecording() }
+                    Text("请在系统设置中允许 EasyMacTools。部分系统版本授权后需重新启动 App；基础监控和窗口列表无需此权限。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             section("诊断") {
                 if let last = switcher.lastShortcut {
                     Text("已收到 Cmd+Tab：\(switcher.shortcutCount) 次 · \(last.formatted(date: .omitted, time: .standard))")

@@ -33,14 +33,14 @@ Use the menu bar icon for metrics and the gear for settings. Builds are ad-hoc s
 
 ## Window switching
 
-Enable the optional switcher in Preferences → Window Switching. Grant Accessibility access only if you need window-level activation. Avoid conflicts with other shortcuts.
+Enable the optional switcher in Preferences → Window Switching. Grant Accessibility access for precise window activation and Screen Recording access for thumbnails and the selected-window preview. Some macOS versions require an app restart after granting capture permission. Avoid conflicts with other shortcuts.
 
 - Command+Tab: next window; Command+Shift+Tab: previous window.
 - Command+Left/Right: change selection.
 - Release Command or press Enter: confirm.
 - Command+Esc: cancel.
 
-The switcher uses a private SkyLight API and a best-effort restoration watchdog. It is experimental: macOS updates can change behavior, and not every app, full-screen window or Space can be enumerated. The app does not capture window screenshots or arbitrary keyboard input.
+The switcher uses private SkyLight APIs, an optional AX-to-window-ID bridge, and a best-effort restoration watchdog. It is experimental: macOS updates can change behavior. Independent WindowServer IDs keep multiple windows from the same application separate, including the first shortcut before the AX cache loads. Optional previews use ScreenCaptureKit only while the switcher is visible and after Screen Recording authorization. Frames stay in memory, are cleared on dismissal or disabling previews, and are never saved or uploaded; no audio is captured. Protected or minimized windows may not provide a preview. The app does not capture arbitrary keyboard input.
 
 ## Development
 
