@@ -29,13 +29,13 @@
 ```bash
 git clone https://github.com/Unagi-cq/EasyMacTools.git
 cd EasyMacTools
-./build.sh
+bash ./build.sh
 open dist/EasyMacTools.app
 ```
 
 打开后点击菜单栏图标查看监控，点击齿轮进入偏好设置。
 
-> 默认构建采用 ad-hoc 签名，未进行 Apple 公证。若拥有有效签名身份，可使用 `SIGN_IDENTITY="你的签名身份" ./build.sh`。先退出旧版再更新；如果系统阻止运行，请核验来源，不要关闭全局安全保护。
+> 默认构建采用 ad-hoc 签名，未进行 Apple 公证。若拥有有效签名身份，可使用 `SIGN_IDENTITY="你的签名身份" bash ./build.sh`。先退出旧版再更新；如果系统阻止运行，请核验来源，不要关闭全局安全保护。
 
 ## 🪟 可选窗口切换器
 
@@ -68,9 +68,9 @@ open dist/EasyMacTools.app
 ## 🛠️ 开发
 
 ```bash
-./test.sh                   # 逻辑与实时采样检查
-./build.sh                  # 原生 App 构建与签名校验
-./Scripts/generate-icon.sh  # 可选：重新生成原创图标
+bash ./test.sh                   # 逻辑与实时采样检查
+bash ./build.sh                  # 原生 App 构建与签名校验
+bash ./Scripts/generate-icon.sh  # 可选：重新生成原创图标
 ```
 
 ```text

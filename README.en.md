@@ -23,7 +23,7 @@ Requires macOS 13+ and Swift 5.9+ (Xcode or Command Line Tools). Apple Silicon h
 ```bash
 git clone https://github.com/Unagi-cq/EasyMacTools.git
 cd EasyMacTools
-./build.sh
+bash ./build.sh
 open dist/EasyMacTools.app
 ```
 
@@ -43,8 +43,8 @@ The switcher uses a private SkyLight API and a best-effort restoration watchdog.
 ## Development
 
 ```bash
-./test.sh
-./build.sh
+bash ./test.sh
+bash ./build.sh
 ```
 
 GitHub Actions is configured for Apple Silicon and Intel macOS builds. System UI and permissions still require manual testing. See the [contribution guide](CONTRIBUTING.md) and [security policy](SECURITY.md).

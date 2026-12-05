@@ -4,7 +4,7 @@
 
 1. Fork the repository and create a focused branch.
 2. Use macOS 13+ and Swift 5.9+ (Xcode or Command Line Tools).
-3. Run `./test.sh` and `./build.sh` before submitting.
+3. Run `bash ./test.sh` and `bash ./build.sh` before submitting.
 4. For UI changes, check light/dark appearance and compact/expanded layouts.
 5. For window-switcher changes, test opt-in, shutdown, conflicts and fallback behavior. Do not alter system shortcuts until the restoration guard is ready.
 6. Document user-facing changes and update the changelog.
