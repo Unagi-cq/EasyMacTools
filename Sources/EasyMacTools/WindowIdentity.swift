@@ -8,13 +8,16 @@ struct WindowRecord {
     let bounds: CGRect
     let onScreen: Bool
     let rank: Int
+    var hasSpace = false
     var identity: String { "\(pid):window:\(id)" }
-    // WindowServer also lists hidden toolbars, shadow surfaces and helper
-    // windows. A titled document on another Space is still a real window;
-    // invisible, unnamed backing surfaces are not.
+    // An untitled off-screen window needs stronger evidence because the
+    // WindowServer list also contains backing surfaces and toolbars.
+    var needsSpaceLookup: Bool {
+        !onScreen && title.isEmpty && bounds.width >= 120 && bounds.height >= 100
+    }
     var isNormalCandidate: Bool {
         bounds.width >= 120 && bounds.height >= 80
-            && (onScreen || !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            && (onScreen || !title.isEmpty || (needsSpaceLookup && hasSpace))
     }
 }
 

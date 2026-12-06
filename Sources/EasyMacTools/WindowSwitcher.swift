@@ -68,7 +68,7 @@ final class WindowSwitcher: ObservableObject {
             }
             self.updatePermission()
         }
-        ShortcutTrace.write("EasyMacTools v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev") started")
+        ShortcutTrace.write("EasyMacTools v\(AppInfo.version) started; AX trusted=\(trusted), screen recording=\(screenRecording)")
         globalShortcut.onKey = { [weak self] id in self?.handleShortcut(id) }
         quitObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             self?.uninstallShortcut(reason: "app terminating")
@@ -104,26 +104,28 @@ final class WindowSwitcher: ObservableObject {
         finish(commit: false)
         showMinimizedWindows = value
         UserDefaults.standard.set(value, forKey: "switcherShowMinimizedWindows")
-        generation += 1
-        cache = []
-        excludedWindowIDs = []
+        invalidateCatalog()
         refreshCatalog()
     }
 
     func requestScreenRecording() {
+        guard !CGPreflightScreenCaptureAccess() else { checkPermissions(); return }
         finish(commit: false)
         _ = CGRequestScreenCaptureAccess()
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-            NSWorkspace.shared.open(url)
-        }
-        refreshPermissions()
+        checkPermissions()
     }
 
     func requestAccessibility() {
+        guard !AXIsProcessTrusted() else { checkPermissions(); return }
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
-        openAccessibilitySettings()
-        refreshPermissions()
+        checkPermissions()
+    }
+
+    func openScreenRecordingSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     func openAccessibilitySettings() {
@@ -146,21 +148,32 @@ final class WindowSwitcher: ObservableObject {
 
     func refreshPermissions() { lastRegistrationAttempt = .distantPast; updatePermission() }
 
-    private func updatePermission() {
+    func checkPermissions() {
         // Use only the official process trust check for the permission badge.
         // A successful read of our OWN frontmost app is not proof of AX trust.
         let axAvailable = AXIsProcessTrusted()
-        if trusted != axAvailable {
+        let screenAllowed = CGPreflightScreenCaptureAccess()
+        let accessibilityChanged = trusted != axAvailable
+        let screenRecordingChanged = screenRecording != screenAllowed
+        if accessibilityChanged {
             trusted = axAvailable
             ShortcutTrace.write("AX process trust changed: \(axAvailable); Carbon remains \(listening ? "registered" : "unregistered")")
         }
-        let screenAllowed = CGPreflightScreenCaptureAccess()
-        if screenRecording != screenAllowed {
+        if screenRecordingChanged {
             screenRecording = screenAllowed
+            ShortcutTrace.write("Screen Recording process access changed: \(screenAllowed)")
             if active { previews.begin(targets: targets, selected: selected, allowed: previewsEnabled && screenAllowed) }
         }
         let inputAllowed = CGPreflightListenEventAccess()
         if inputMonitoring != inputAllowed { inputMonitoring = inputAllowed }
+        if accessibilityChanged || screenRecordingChanged {
+            invalidateCatalog()
+            refreshCatalog()
+        }
+    }
+
+    private func updatePermission() {
+        checkPermissions()
 
         // Crucially, AX state is NOT a condition for owning or dispatching a
         // Carbon hotkey. This fixes the observed true -> false on app activation.
@@ -230,11 +243,15 @@ final class WindowSwitcher: ObservableObject {
         finish(commit: false)
         globalShortcut.stop()
         verificationDeadline = nil
+        invalidateCatalog()
+        listening = false
+    }
+
+    private func invalidateCatalog() {
         generation += 1
         cache = []
         excludedWindowIDs = []
         windowInventoryDetail = "正在读取窗口"
-        listening = false
     }
 
     private func refreshCatalog() {
@@ -288,6 +305,7 @@ final class WindowSwitcher: ObservableObject {
             ShortcutTrace.write("accepted hotkey #\(shortcutCount); AX trusted=\(trusted)")
             if !active {
                 targets = initialTargets()
+                ShortcutTrace.write("initial window snapshot: \(targets.count) targets")
                 guard !targets.isEmpty else { return }
                 selection.begin(count: targets.count, reverse: id == 2)
                 selected = selection.index

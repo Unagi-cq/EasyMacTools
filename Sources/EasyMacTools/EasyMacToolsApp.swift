@@ -1,9 +1,20 @@
 import SwiftUI
 import AppKit
+import Security
 
 enum AppInfo {
     static let name = "EasyMacTools"
     static var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev" }
+    static let isAdHocSigned: Bool = {
+        var code: SecCode?
+        var staticCode: SecStaticCode?
+        var information: CFDictionary?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+              SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
+              SecCodeCopySigningInformation(staticCode, [], &information) == errSecSuccess,
+              let flags = (information as? [String: Any])?[kSecCodeInfoFlags as String] as? NSNumber else { return false }
+        return SecCodeSignatureFlags(rawValue: flags.uint32Value).contains(.adhoc)
+    }()
 }
 
 struct EasyMacToolsApp: App {

@@ -35,6 +35,7 @@ struct SettingsView: View {
     @State private var page = Page.general
     @State private var loginStatus = SMAppService.mainApp.status
     @State private var loginError = ""
+    @State private var relaunchError = ""
 
     enum Page: String, CaseIterable, Identifiable {
         case general, display, modules, switcher
@@ -92,7 +93,10 @@ struct SettingsView: View {
             }.padding(.horizontal, 20).padding(.vertical, 12)
         }
         .onAppear { refreshLogin(); switcher.refreshPermissions() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshLogin() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshLogin()
+            if page == .switcher { switcher.checkPermissions() }
+        }
     }
 
     private var general: some View {
@@ -207,21 +211,7 @@ struct SettingsView: View {
                 Text("最小化窗口需要辅助功能识别；切换到该窗口时会自动恢复。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            section("系统权限与授权") {
-                statusRow("辅助功能", switcher.trusted ? "已授权" : "未授权", color: switcher.trusted ? .green : .orange)
-                Text("用于精确聚焦到同一应用的不同窗口，以及恢复最小化窗口。")
-                    .font(.caption).foregroundStyle(.secondary)
-                Button("辅助功能设置") { switcher.requestAccessibility() }
-                Divider()
-                statusRow("屏幕录制", switcher.screenRecording ? "已授权" : "未授权", color: switcher.screenRecording ? .green : .orange)
-                Text("仅用于窗口画面预览；画面不保存、不上传、不采集音频。")
-                    .font(.caption).foregroundStyle(.secondary)
-                Button("屏幕录制设置") { switcher.requestScreenRecording() }
-                Text("请在系统设置中允许 EasyMacTools；部分 macOS 版本授权后需重新启动 App。")
-                    .font(.caption).foregroundStyle(.secondary)
-                Button("重新检测权限") { switcher.refreshPermissions() }
-                WindowPreviewPermissionStatus(store: switcher.previews)
-            }
+            permissions
             section("窗口画面预览", subtitle: "切换时显示窗口缩略图和选中窗口的大图；画面不保存到磁盘，不上传。") {
                 Toggle("显示窗口画面预览", isOn: Binding(get: { switcher.previewsEnabled }, set: { switcher.setPreviewsEnabled($0) }))
             }
@@ -234,12 +224,78 @@ struct SettingsView: View {
                 } else { Text("尚未收到 Cmd+Tab") }
                 if switcher.repairCount > 0 { Text("已恢复接管 \(switcher.repairCount) 次") }
                 if !switcher.lastSwitchResult.isEmpty { Text(switcher.lastSwitchResult) }
-                Text(switcher.applicationPath).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                HStack {
-                    Button("诊断日志") { NSWorkspace.shared.activateFileViewerSelecting([ShortcutTrace.url]) }
-                    Button("定位当前 App") { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
+                Button("诊断日志") { NSWorkspace.shared.activateFileViewerSelecting([ShortcutTrace.url]) }
+            }
+        }
+    }
+
+    private var permissions: some View {
+        section("系统权限与授权", subtitle: "以下状态由 macOS 检测，适用于当前运行的 EasyMacTools。") {
+            permissionStatus("辅助功能", granted: switcher.trusted)
+            Text("用于精确聚焦到同一应用的不同窗口，以及识别和恢复最小化窗口。")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("打开辅助功能设置") { switcher.openAccessibilitySettings() }
+                if !switcher.trusted {
+                    Button("申请辅助功能权限") { switcher.requestAccessibility() }
                 }
             }
+            Divider()
+            permissionStatus("屏幕录制", granted: switcher.screenRecording)
+            Text("用于生成窗口预览。画面仅在切换期间保存在内存中，无音频采集。")
+                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Button("打开屏幕录制设置") { switcher.openScreenRecordingSettings() }
+                if !switcher.screenRecording {
+                    Button("申请屏幕录制权限") { switcher.requestScreenRecording() }
+                }
+            }
+            WindowPreviewPermissionStatus(store: switcher.previews)
+            Divider()
+            Text(switcher.applicationPath).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+            if !switcher.trusted || !switcher.screenRecording {
+                if AppInfo.isAdHocSigned {
+                    Text("此版本使用临时签名。重新构建后，系统可能保留旧版本的同名条目，当前版本需要重新授权。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Text("在系统设置中开启当前 App 的开关。如果旧版的同名条目已开启但权限未生效，请移除该条目，用「+」按上方路径添加当前 App 并开启。随后重启 EasyMacTools。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("定位当前 App") { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
+                Button("重新检测权限") { switcher.refreshPermissions() }
+                if Bundle.main.bundleURL.pathExtension == "app" {
+                    Button("重启 EasyMacTools") { relaunch() }
+                }
+            }
+            if !relaunchError.isEmpty {
+                Text(relaunchError).font(.caption).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private func permissionStatus(_ title: String, granted: Bool) -> some View {
+        statusRow(title, granted ? "已生效" : "当前 App 未获准", color: granted ? .green : .orange)
+    }
+
+    private func relaunch() {
+        // Reopen the same bundle after AppKit terminates and releases Cmd+Tab.
+        let reopen = Process()
+        reopen.executableURL = URL(fileURLWithPath: "/bin/sh")
+        reopen.arguments = ["-c", """
+            retries=40
+            while /bin/kill -0 "$1" 2>/dev/null; do
+                [ "$retries" -gt 0 ] || exit 1
+                retries=$((retries - 1))
+                /bin/sleep 0.25
+            done
+            exec /usr/bin/open -n "$2"
+            """, "relaunch", String(ProcessInfo.processInfo.processIdentifier), switcher.applicationPath]
+        do {
+            try reopen.run()
+            NSApp.terminate(nil)
+        } catch {
+            relaunchError = "无法重启。请退出后在访达中打开当前 App。"
         }
     }
 

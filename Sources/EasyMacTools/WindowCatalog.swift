@@ -49,6 +49,29 @@ enum WindowCatalog {
         guard let getWindowID, getWindowID(window, &id) == 0, id != 0 else { return nil }
         return id
     }
+
+    // Public CG metadata omits the titles of other apps' windows when screen
+    // recording is unavailable. Use read-only Space membership to corroborate
+    // otherwise ambiguous records. The public CG/AX paths still work if the
+    // optional bridge cannot be resolved.
+    private typealias MainConnection = @convention(c) () -> Int32
+    private typealias CopySpacesForWindows = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
+    private static let spaceAPI: (connection: MainConnection, copySpaces: CopySpacesForWindows)? = {
+        let processSymbols = UnsafeMutableRawPointer(bitPattern: -2)
+        guard let connection = dlsym(processSymbols, "SLSMainConnectionID"),
+              let copySpaces = dlsym(processSymbols, "SLSCopySpacesForWindows") else { return nil }
+        return (unsafeBitCast(connection, to: MainConnection.self), unsafeBitCast(copySpaces, to: CopySpacesForWindows.self))
+    }()
+
+    private static func hasSpace(_ id: CGWindowID) -> Bool {
+        guard let spaceAPI else { return false }
+        let connection = spaceAPI.connection()
+        guard connection != 0 else { return false }
+        let allSpaces: Int32 = 0x7
+        guard let spaces = spaceAPI.copySpaces(connection, allSpaces, [id] as CFArray)?.takeRetainedValue() else { return false }
+        return CFArrayGetCount(spaces) > 0
+    }
+
     private static func attribute<T>(_ element: AXUIElement, _ name: String) -> T? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
@@ -72,8 +95,11 @@ enum WindowCatalog {
                   let data = info[kCGWindowBounds as String] as? [String: Any],
                   let rect = CGRect(dictionaryRepresentation: data as CFDictionary), rect.width >= 40, rect.height >= 40,
                   (info[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { return nil }
-            return WindowRecord(id: id, pid: pid, title: info[kCGWindowName as String] as? String ?? "", bounds: rect,
+            let title = (info[kCGWindowName as String] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var record = WindowRecord(id: id, pid: pid, title: title, bounds: rect,
                 onScreen: info[kCGWindowIsOnscreen as String] as? Bool ?? false, rank: rank)
+            if record.needsSpaceLookup { record.hasSpace = hasSpace(id) }
+            return record
         }
     }
     private static func regularApps(_ apps: [NSRunningApplication]) -> [NSRunningApplication] {
@@ -165,7 +191,8 @@ enum WindowCatalog {
                 result.append((target, isFront ? -1 : (record.map { $0.rank + ($0.onScreen ? 0 : 10000) } ?? 15000 + appIndex * 100 + index)))
             }
             // Include missing windows even if AX returned a partial success.
-            for (index, record) in appRecords.enumerated() where record.isNormalCandidate && !used.contains(record.id) {
+            let candidates = appRecords.filter(\.isNormalCandidate)
+            for (index, record) in candidates.enumerated() where !used.contains(record.id) {
                 result.append((target(record, app: app, number: index + 1), record.rank + (record.onScreen ? 0 : 10000)))
             }
         }

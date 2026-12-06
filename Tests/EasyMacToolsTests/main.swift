@@ -85,6 +85,16 @@ let chromeHelpers = [
     WindowRecord(id: 205, pid: 42, title: "", bounds: CGRect(x: 0, y: 0, width: 500, height: 500), onScreen: false, rank: 4)
 ]
 precondition((chromeWindows + chromeHelpers).filter(\.isNormalCandidate).map(\.id) == [101, 102])
+// Without screen recording a real window on a different Space loses its CG
+// title. Space membership restores it without admitting a nameless backing
+// surface or a toolbar anchored in the same Space.
+let titlelessWindow = WindowRecord(id: 206, pid: 42, title: "", bounds: chromeRect, onScreen: false, rank: 5, hasSpace: true)
+var toolbarInSpace = chromeHelpers[0]
+toolbarInSpace.hasSpace = true
+precondition(titlelessWindow.needsSpaceLookup && titlelessWindow.isNormalCandidate)
+precondition(!toolbarInSpace.isNormalCandidate)
+precondition(chromeHelpers[4].needsSpaceLookup && !chromeHelpers[4].isNormalCandidate)
+precondition(chromeWindows.allSatisfy { !$0.needsSpaceLookup })
 precondition(WindowMatching.match(id: 101, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: [])?.id == 101)
 precondition(WindowMatching.match(id: 102, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: [101])?.id == 102)
 precondition(WindowMatching.match(id: 101, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: [101]) == nil)

@@ -37,12 +37,14 @@ Enable the optional switcher in Preferences → Window Switching. Grant Accessib
 
 Only normal windows appear. Hidden toolbars, internal helpers, tiny surfaces and apps without windows are excluded. Separate windows from the same app and identifiable document windows on other Spaces are retained. Opt into minimized windows in Settings. All permission controls and explanations live in Settings; the switcher itself shows no authorization prompts.
 
+An ad-hoc signed rebuild can require fresh permission grants. If macOS Settings lists EasyMacTools but the running app still reports no access, use the Finder button in Window Switching settings to locate that copy. Remove the stale entry, add and enable the current copy, then restart EasyMacTools.
+
 - Command+Tab: next window; Command+Shift+Tab: previous window.
 - Command+Left/Right: change selection.
 - Release Command or press Enter: confirm.
 - Command+Esc: cancel.
 
-The switcher uses private SkyLight APIs, an optional AX-to-window-ID bridge, and a best-effort restoration watchdog. It is experimental: macOS updates can change behavior. Independent WindowServer IDs keep multiple windows from the same application separate, including the first shortcut before the AX cache loads. Optional previews use ScreenCaptureKit only while the switcher is visible and after Screen Recording authorization. Frames stay in memory, are cleared on dismissal or disabling previews, and are never saved or uploaded; no audio is captured. Protected or minimized windows may not provide a preview. The app does not capture arbitrary keyboard input.
+The switcher uses private SkyLight APIs, an optional AX-to-window-ID bridge, and a best-effort restoration watchdog. When macOS withholds window titles, the switcher can use SkyLight to confirm that a window belongs to a Space. macOS updates can change the behavior of these APIs. Independent WindowServer IDs keep multiple windows from the same application separate, including the first shortcut before the AX cache loads. Optional previews use ScreenCaptureKit only while the switcher is visible and after Screen Recording authorization. Frames stay in memory, are cleared on dismissal or disabling previews, and are never saved or uploaded; no audio is captured. Protected or minimized windows may not provide a preview. The app does not capture arbitrary keyboard input.
 
 ## Development
 

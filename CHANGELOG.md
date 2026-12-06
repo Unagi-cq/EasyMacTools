@@ -1,5 +1,14 @@
 # Changelog / 更新日志
 
+## v0.3.2 — 修复窗口漏项与授权状态
+
+- 屏幕录制权限尚未生效时，按桌面归属识别无标题的跨桌面窗口，保留可确认的窗口并继续过滤辅助窗口。
+- 权限设置显示当前 App 的路径以及 macOS 检测到的授权状态，提供重新申请、定位和重启入口。
+- 如果旧版的同名条目已开启但权限未生效，请在「窗口切换」设置定位当前 App。在 macOS 系统设置中移除旧条目，添加并启用当前 App，然后重启 EasyMacTools。
+
+- Recover identifiable windows on other Spaces when macOS withholds their titles. Toolbars and backing windows are filtered.
+- Window Switching settings show the running app’s path and effective permissions. If macOS still lists a stale grant after an update, remove that entry, add and enable the current app, then relaunch it.
+
 ## v0.3.1 — 窗口筛选与统一权限设置
 
 - 过滤 Chrome 隐藏工具条、应用内部辅助窗口、微型窗口以及没有窗口的应用条目；保留同一应用的多个真实窗口和可确认的其他桌面正常窗口。
