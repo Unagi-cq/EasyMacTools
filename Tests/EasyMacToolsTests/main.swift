@@ -77,16 +77,26 @@ let chromeWindows = [
     WindowRecord(id: 102, pid: 42, title: "新标签页", bounds: chromeRect, onScreen: true, rank: 1)
 ]
 precondition(Set(chromeWindows.map(\.identity)).count == 2)
+let chromeHelpers = [
+    WindowRecord(id: 201, pid: 42, title: "", bounds: CGRect(x: 0, y: 0, width: 1206, height: 89), onScreen: false, rank: 0),
+    WindowRecord(id: 202, pid: 42, title: "", bounds: CGRect(x: 0, y: 0, width: 1710, height: 41), onScreen: false, rank: 1),
+    WindowRecord(id: 203, pid: 42, title: "", bounds: CGRect(x: 0, y: 0, width: 1710, height: 46), onScreen: false, rank: 2),
+    WindowRecord(id: 204, pid: 42, title: "", bounds: CGRect(x: 0, y: 0, width: 40, height: 40), onScreen: true, rank: 3),
+    WindowRecord(id: 205, pid: 42, title: "", bounds: CGRect(x: 0, y: 0, width: 500, height: 500), onScreen: false, rank: 4)
+]
+precondition((chromeWindows + chromeHelpers).filter(\.isNormalCandidate).map(\.id) == [101, 102])
 precondition(WindowMatching.match(id: 101, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: [])?.id == 101)
 precondition(WindowMatching.match(id: 102, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: [101])?.id == 102)
 precondition(WindowMatching.match(id: 101, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: [101]) == nil)
 precondition(WindowMatching.match(id: nil, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: []) == nil)
 precondition(WindowMatching.match(id: nil, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: [101])?.id == 102)
 let movedChrome = WindowRecord(id: 103, pid: 42, title: "另一个窗口", bounds: chromeRect.offsetBy(dx: 300, dy: 100), onScreen: false, rank: 2)
+precondition(movedChrome.isNormalCandidate) // A real window on another Space must not disappear.
 precondition(WindowMatching.match(id: nil, title: "", bounds: movedChrome.bounds, records: chromeWindows + [movedChrome], used: [])?.id == 103)
 precondition(WindowMatching.match(id: nil, title: "另一个窗口", bounds: nil, records: [movedChrome], used: [])?.id == 103)
 precondition(WindowMatching.match(id: 999, title: "另一个窗口", bounds: movedChrome.bounds, records: [movedChrome], used: []) == nil)
 print("PASS: independent Chrome IDs, overlapping/duplicate titles, one-to-one and offscreen window matching")
+print("PASS: two normal Chrome windows retained; hidden toolbars, helper windows and tiny surfaces excluded")
 
 let cpuDetail = CPUTicks(user: 30, system: 10, idle: 55, nice: 5)
     .breakdown(since: CPUTicks(user: 0, system: 0, idle: 0, nice: 0))!

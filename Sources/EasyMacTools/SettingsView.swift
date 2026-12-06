@@ -202,27 +202,33 @@ struct SettingsView: View {
                 Text("连续按 Tab 选择窗口，Shift 反向，松开 Command 或 Enter 确认，Esc 取消。请避免与 AltTab 等软件冲突。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            section("系统权限与状态") {
+            section("窗口范围", subtitle: "保留同一应用和其他桌面的正常窗口，过滤隐藏工具条、内部辅助窗口及没有窗口的应用。") {
+                Toggle("显示最小化窗口", isOn: Binding(get: { switcher.showMinimizedWindows }, set: { switcher.setShowMinimizedWindows($0) }))
+                Text("最小化窗口需要辅助功能识别；切换到该窗口时会自动恢复。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            section("系统权限与授权") {
                 statusRow("辅助功能", switcher.trusted ? "已授权" : "未授权", color: switcher.trusted ? .green : .orange)
-                statusRow("输入监控", switcher.inputMonitoring ? "已授权" : "未单独授权（非必需）", color: .secondary)
-                statusRow("快捷键", switcher.listenerDetail, color: switcher.listening ? .green : .secondary)
-                Text(switcher.windowInventoryDetail).font(.caption).foregroundStyle(.secondary)
-                if !switcher.trusted {
-                    Text("辅助功能用于精确窗口识别；不可用时将回退为应用级切换。").font(.caption).foregroundStyle(.secondary)
-                    Button("授权辅助功能") { switcher.requestAccessibility() }
-                }
-                Button("重新检测") { switcher.refreshPermissions() }
+                Text("用于精确聚焦到同一应用的不同窗口，以及恢复最小化窗口。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("辅助功能设置") { switcher.requestAccessibility() }
+                Divider()
+                statusRow("屏幕录制", switcher.screenRecording ? "已授权" : "未授权", color: switcher.screenRecording ? .green : .orange)
+                Text("仅用于窗口画面预览；画面不保存、不上传、不采集音频。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("屏幕录制设置") { switcher.requestScreenRecording() }
+                Text("请在系统设置中允许 EasyMacTools；部分 macOS 版本授权后需重新启动 App。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("重新检测权限") { switcher.refreshPermissions() }
+                WindowPreviewPermissionStatus(store: switcher.previews)
             }
             section("窗口画面预览", subtitle: "切换时显示窗口缩略图和选中窗口的大图；画面不保存到磁盘，不上传。") {
                 Toggle("显示窗口画面预览", isOn: Binding(get: { switcher.previewsEnabled }, set: { switcher.setPreviewsEnabled($0) }))
-                statusRow("屏幕录制", switcher.screenRecording ? "已授权" : "未授权（仅影响画面预览）", color: switcher.screenRecording ? .green : .orange)
-                if !switcher.screenRecording {
-                    Button("授权屏幕录制") { switcher.requestScreenRecording() }
-                    Text("请在系统设置中允许 EasyMacTools。部分系统版本授权后需重新启动 App；基础监控和窗口列表无需此权限。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
             }
             section("诊断") {
+                statusRow("快捷键", switcher.listenerDetail, color: switcher.listening ? .green : .secondary)
+                statusRow("输入监控", switcher.inputMonitoring ? "已授权" : "未单独授权（非必需）", color: .secondary)
+                Text(switcher.windowInventoryDetail).font(.caption).foregroundStyle(.secondary)
                 if let last = switcher.lastShortcut {
                     Text("已收到 Cmd+Tab：\(switcher.shortcutCount) 次 · \(last.formatted(date: .omitted, time: .standard))")
                 } else { Text("尚未收到 Cmd+Tab") }
@@ -258,5 +264,14 @@ struct SettingsView: View {
             else { try SMAppService.mainApp.unregister() }
         } catch { loginError = "无法修改登录项：\(error.localizedDescription)" }
         refreshLogin()
+    }
+}
+
+private struct WindowPreviewPermissionStatus: View {
+    @ObservedObject var store: WindowPreviewStore
+    var body: some View {
+        if !store.notice.isEmpty && !store.notice.hasPrefix("正在") {
+            Text(store.notice).font(.caption).foregroundStyle(.secondary)
+        }
     }
 }

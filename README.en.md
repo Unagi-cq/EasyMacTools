@@ -35,6 +35,8 @@ Use the menu bar icon for metrics and the gear for settings. Builds are ad-hoc s
 
 Enable the optional switcher in Preferences → Window Switching. Grant Accessibility access for precise window activation and Screen Recording access for thumbnails and the selected-window preview. Some macOS versions require an app restart after granting capture permission. Avoid conflicts with other shortcuts.
 
+Only normal windows appear. Hidden toolbars, internal helpers, tiny surfaces and apps without windows are excluded. Separate windows from the same app and identifiable document windows on other Spaces are retained. Opt into minimized windows in Settings. All permission controls and explanations live in Settings; the switcher itself shows no authorization prompts.
+
 - Command+Tab: next window; Command+Shift+Tab: previous window.
 - Command+Left/Right: change selection.
 - Release Command or press Enter: confirm.

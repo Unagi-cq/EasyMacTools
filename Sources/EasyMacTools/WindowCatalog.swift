@@ -19,6 +19,7 @@ struct WindowInventory {
     let windowCount: Int
     let appFallbackCount: Int
     let statusSummary: String
+    var excludedWindowIDs: Set<CGWindowID> = []
 }
 
 struct WindowFocusResult {
@@ -84,26 +85,24 @@ enum WindowCatalog {
             window: cached?.window, minimized: cached?.minimized ?? false, bounds: record.bounds, windowID: record.id)
     }
 
-    // First keypress always sees the current independent windows, even before AX
-    // inventory finishes. The app fallback is used only when neither source has windows.
-    static func quickTargets(apps: [NSRunningApplication], cached: [SwitchTarget], frontPID: pid_t?) -> [SwitchTarget] {
+    // First keypress uses the same visible-window policy as the AX inventory.
+    // Never substitute an app with no eligible windows as an extra fake row.
+    static func quickTargets(apps: [NSRunningApplication], cached: [SwitchTarget], frontPID: pid_t?, includeMinimized: Bool = false, excludedWindowIDs: Set<CGWindowID> = []) -> [SwitchTarget] {
         let records = records()
         var result: [SwitchTarget] = []
         for app in regularApps(apps) {
-            let current = records.filter { $0.pid == app.processIdentifier }
+            let current = records.filter { $0.pid == app.processIdentifier && $0.isNormalCandidate && !excludedWindowIDs.contains($0.id) }
             let prior = cached.filter { $0.app.processIdentifier == app.processIdentifier }
             for (index, record) in current.enumerated() {
                 result.append(target(record, app: app, cached: prior.first { $0.windowID == record.id }, number: index + 1))
             }
             let visibleIDs = Set(current.map(\.id))
-            let axOnly = prior.filter {
-                $0.window != nil && ($0.windowID == nil || ($0.minimized && !visibleIDs.contains($0.windowID!)))
+            let allIDs = Set(records.filter { $0.pid == app.processIdentifier }.map(\.id))
+            let axOnly = prior.filter { target in
+                guard target.window != nil, !target.minimized || includeMinimized else { return false }
+                return target.windowID.map { allIDs.contains($0) && !visibleIDs.contains($0) && !excludedWindowIDs.contains($0) } ?? true
             }
             result += axOnly
-            if current.isEmpty && axOnly.isEmpty {
-                result.append(SwitchTarget(id: "\(app.processIdentifier):app", app: app,
-                    title: app.localizedName ?? "未知应用", window: nil, minimized: false, bounds: nil))
-            }
         }
         let ranks = Dictionary(records.map { ($0.identity, $0.rank + ($0.onScreen ? 0 : 10000)) }, uniquingKeysWith: min)
         result.sort { (ranks[$0.id] ?? 20000) < (ranks[$1.id] ?? 20000) }
@@ -113,10 +112,11 @@ enum WindowCatalog {
         return result
     }
 
-    static func collect(apps: [NSRunningApplication], frontPID: pid_t?) -> WindowInventory {
+    static func collect(apps: [NSRunningApplication], frontPID: pid_t?, includeMinimized: Bool = false) -> WindowInventory {
         let records = records()
         var result: [(SwitchTarget, Int)] = []
         var statuses: [Int32: Int] = [:]
+        var excluded: Set<CGWindowID> = []
         for (appIndex, app) in regularApps(apps).enumerated() {
             let pid = app.processIdentifier
             let appRecords = records.filter { $0.pid == pid }
@@ -129,11 +129,10 @@ enum WindowCatalog {
             let focused: AXUIElement? = windows.isEmpty ? nil : attribute(element, kAXFocusedWindowAttribute)
             var used: Set<UInt32> = []
             var seenAX: [AXUIElement] = []
-            var appTargets = 0
             for (index, window) in windows.enumerated() {
                 let role: String? = attribute(window, kAXRoleAttribute)
                 let subrole: String? = attribute(window, kAXSubroleAttribute)
-                guard role == kAXWindowRole, subrole != kAXSystemDialogSubrole,
+                guard role == kAXWindowRole,
                       !seenAX.contains(where: { CFEqual($0, window) }) else { continue }
                 seenAX.append(window)
                 let title: String = attribute(window, kAXTitleAttribute) ?? ""
@@ -142,6 +141,17 @@ enum WindowCatalog {
                 let exactID = identifier(window)
                 let record = WindowMatching.match(id: exactID, title: title, bounds: rect, records: appRecords, used: used)
                 let id = record?.id ?? exactID
+                let normal = subrole == kAXStandardWindowSubrole || subrole == nil
+                let closeButton: AXUIElement? = subrole == kAXStandardWindowSubrole ? attribute(window, kAXCloseButtonAttribute) : nil
+                let verifiedDocument = subrole == kAXStandardWindowSubrole && closeButton != nil
+                    && (rect.map { $0.width >= 120 && $0.height >= 80 } ?? false)
+                guard normal, !minimized || includeMinimized,
+                      record?.isNormalCandidate == true || verifiedDocument else {
+                    // Consume nonstandard AX IDs so the CG merge cannot re-add
+                    // floating panels or system dialogs we just excluded.
+                    if let id { used.insert(id); excluded.insert(id) }
+                    continue
+                }
                 if id == nil, !minimized, appRecords.contains(where: { WindowMatching.sameBounds($0.bounds, rect) }) {
                     // Ambiguous AX windows are represented by their independent
                     // WindowServer rows, rather than duplicated or guessed.
@@ -153,22 +163,16 @@ enum WindowCatalog {
                     window: window, minimized: minimized, bounds: rect ?? record?.bounds, windowID: id)
                 let isFront = pid == frontPID && focused.map { CFEqual($0, window) } == true
                 result.append((target, isFront ? -1 : (record.map { $0.rank + ($0.onScreen ? 0 : 10000) } ?? 15000 + appIndex * 100 + index)))
-                appTargets += 1
             }
             // Include missing windows even if AX returned a partial success.
-            for (index, record) in appRecords.enumerated() where !used.contains(record.id) {
+            for (index, record) in appRecords.enumerated() where record.isNormalCandidate && !used.contains(record.id) {
                 result.append((target(record, app: app, number: index + 1), record.rank + (record.onScreen ? 0 : 10000)))
-                appTargets += 1
-            }
-            if appTargets == 0 {
-                result.append((SwitchTarget(id: "\(pid):app", app: app, title: app.localizedName ?? "未知应用",
-                    window: nil, minimized: false, bounds: nil), pid == frontPID ? -1 : 20000 + appIndex))
             }
         }
         let targets = result.sorted { $0.1 < $1.1 }.map(\.0)
         let count = targets.filter(\.isWindow).count
         let summary = statuses.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: ",")
-        return WindowInventory(targets: targets, windowCount: count, appFallbackCount: targets.count - count, statusSummary: summary)
+        return WindowInventory(targets: targets, windowCount: count, appFallbackCount: targets.count - count, statusSummary: summary, excludedWindowIDs: excluded)
     }
 
     static func focus(_ target: SwitchTarget) -> WindowFocusResult {

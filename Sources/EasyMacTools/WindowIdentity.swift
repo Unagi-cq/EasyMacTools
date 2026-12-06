@@ -9,6 +9,13 @@ struct WindowRecord {
     let onScreen: Bool
     let rank: Int
     var identity: String { "\(pid):window:\(id)" }
+    // WindowServer also lists hidden toolbars, shadow surfaces and helper
+    // windows. A titled document on another Space is still a real window;
+    // invisible, unnamed backing surfaces are not.
+    var isNormalCandidate: Bool {
+        bounds.width >= 120 && bounds.height >= 80
+            && (onScreen || !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
 }
 
 enum WindowMatching {

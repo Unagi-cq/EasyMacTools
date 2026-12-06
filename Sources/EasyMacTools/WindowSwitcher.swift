@@ -10,6 +10,7 @@ final class WindowSwitcher: ObservableObject {
     let previews = WindowPreviewStore()
     @Published private(set) var previewsEnabled = UserDefaults.standard.object(forKey: "switcherPreviewsEnabled") as? Bool ?? true
     @Published private(set) var screenRecording = CGPreflightScreenCaptureAccess()
+    @Published private(set) var showMinimizedWindows = UserDefaults.standard.bool(forKey: "switcherShowMinimizedWindows")
     @Published private(set) var inputMonitoring = CGPreflightListenEventAccess()
     @Published private(set) var listenerDetail = "尚未启动"
     @Published private(set) var shortcutCount = 0
@@ -35,6 +36,7 @@ final class WindowSwitcher: ObservableObject {
 
     private var selection = SwitcherSelection()
     private var cache: [SwitchTarget] = []
+    private var excludedWindowIDs: Set<CGWindowID> = []
     private var cacheRefreshInProgress = false
     private var generation = 0
     private var active = false
@@ -96,6 +98,16 @@ final class WindowSwitcher: ObservableObject {
         UserDefaults.standard.set(value, forKey: "switcherPreviewsEnabled")
         if active { previews.begin(targets: targets, selected: selected, allowed: value) }
         else { previews.cancel() }
+    }
+
+    func setShowMinimizedWindows(_ value: Bool) {
+        finish(commit: false)
+        showMinimizedWindows = value
+        UserDefaults.standard.set(value, forKey: "switcherShowMinimizedWindows")
+        generation += 1
+        cache = []
+        excludedWindowIDs = []
+        refreshCatalog()
     }
 
     func requestScreenRecording() {
@@ -220,6 +232,7 @@ final class WindowSwitcher: ObservableObject {
         verificationDeadline = nil
         generation += 1
         cache = []
+        excludedWindowIDs = []
         windowInventoryDetail = "正在读取窗口"
         listening = false
     }
@@ -230,21 +243,23 @@ final class WindowSwitcher: ObservableObject {
         let version = generation
         let apps = NSWorkspace.shared.runningApplications
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let includeMinimized = showMinimizedWindows
         queue.async { [weak self] in
-            let result = WindowCatalog.collect(apps: apps, frontPID: front)
+            let result = WindowCatalog.collect(apps: apps, frontPID: front, includeMinimized: includeMinimized)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.cacheRefreshInProgress = false
                 if self.enabled, self.generation == version {
                     self.cache = result.targets
+                    self.excludedWindowIDs = result.excludedWindowIDs
                     if self.active {
                         // Enrich titles/AX handles without moving the user's selection.
                         let fresh = Dictionary(result.targets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                         self.targets = self.targets.map { fresh[$0.id] ?? $0 }
                     }
                     let detail = result.windowCount > 0
-                        ? "已读取 \(result.windowCount) 个窗口 · \(result.appFallbackCount) 个应用级备选"
-                        : "应用级切换 · 系统未提供可读取窗口"
+                        ? "已读取 \(result.windowCount) 个可切换窗口"
+                        : "当前桌面没有可切换窗口"
                     if self.windowInventoryDetail != detail { self.windowInventoryDetail = detail }
                     let trace = "window inventory: \(result.windowCount) windows, \(result.appFallbackCount) app fallbacks, AX status=\(result.statusSummary)"
                     if trace != self.lastInventoryTrace {
@@ -258,7 +273,8 @@ final class WindowSwitcher: ObservableObject {
 
     private func initialTargets() -> [SwitchTarget] {
         WindowCatalog.quickTargets(apps: NSWorkspace.shared.runningApplications, cached: cache,
-            frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier)
+            frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier, includeMinimized: showMinimizedWindows,
+            excludedWindowIDs: excludedWindowIDs)
     }
 
     private func handleShortcut(_ id: UInt32) {
@@ -380,7 +396,7 @@ final class WindowSwitcher: ObservableObject {
             ?? NSScreen.main
         let frame = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 900, height: 600)
         let width = min(1000, frame.width - 32)
-        let height = min(680, frame.height - 32)
+        let height = min(previewsEnabled && screenRecording ? 680 : 440, frame.height - 32)
         panel.setFrame(NSRect(x: frame.midX - width / 2, y: frame.midY - height / 2,
                               width: width, height: height), display: true)
         panel.orderFrontRegardless()
@@ -397,7 +413,7 @@ struct SwitcherView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("窗口切换").font(.title2.weight(.semibold))
-                        Text("\(switcher.targets.filter(\.isWindow).count) 个独立窗口 · \(switcher.targets.filter { !$0.isWindow }.count) 个应用级备选")
+                        Text("\(switcher.targets.count) 个窗口")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -407,8 +423,10 @@ struct SwitcherView: View {
                 if switcher.targets.indices.contains(switcher.selected) {
                     let target = switcher.targets[switcher.selected]
                     HStack(spacing: 20) {
-                        WindowPreviewView(switcher: switcher, store: switcher.previews, target: target, large: true)
-                            .frame(width: max(180, (geometry.size.width - 56) * 0.53), height: min(220, geometry.size.height * 0.34))
+                        if switcher.previewsEnabled && switcher.screenRecording {
+                            WindowPreviewView(switcher: switcher, store: switcher.previews, target: target, large: true)
+                                .frame(width: max(180, (geometry.size.width - 56) * 0.53), height: min(220, geometry.size.height * 0.34))
+                        }
                         VStack(alignment: .leading, spacing: 10) {
                             HStack(spacing: 9) {
                                 Image(nsImage: target.app.icon ?? NSImage()).resizable().aspectRatio(contentMode: .fit).frame(width: 28, height: 28)
@@ -416,15 +434,6 @@ struct SwitcherView: View {
                             }
                             Text(target.title).font(.title3.weight(.medium)).lineLimit(3)
                             if target.minimized { Label("已最小化 · 切换时恢复", systemImage: "minus.rectangle").font(.caption).foregroundStyle(.secondary) }
-                            if switcher.previewsEnabled && !switcher.screenRecording {
-                                Text("允许屏幕录制后显示窗口画面。预览仅在切换时读取，保存在内存中。")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                Button("授权窗口画面预览") { switcher.requestScreenRecording() }
-                            }
-                            if !switcher.trusted {
-                                Text("精确切换到同一应用的不同窗口需要辅助功能权限。")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -435,8 +444,10 @@ struct SwitcherView: View {
                             ForEach(Array(switcher.targets.enumerated()), id: \.element.id) { index, target in
                                 Button { switcher.choose(index) } label: {
                                     VStack(alignment: .leading, spacing: 8) {
-                                        WindowPreviewView(switcher: switcher, store: switcher.previews, target: target, large: false)
-                                            .frame(height: 100)
+                                        if switcher.previewsEnabled && switcher.screenRecording {
+                                            WindowPreviewView(switcher: switcher, store: switcher.previews, target: target, large: false)
+                                                .frame(height: 100)
+                                        }
                                         HStack(spacing: 6) {
                                             Image(nsImage: target.app.icon ?? NSImage()).resizable().aspectRatio(contentMode: .fit).frame(width: 20, height: 20)
                                             Text(target.title).font(.callout.weight(.medium)).lineLimit(1)
@@ -493,9 +504,9 @@ private struct WindowPreviewView: View {
     private var placeholder: String {
         if !target.isWindow { return "应用级备选" }
         if !switcher.previewsEnabled { return "窗口画面预览已关闭" }
-        if !switcher.screenRecording { return "需要屏幕录制权限" }
+        if !switcher.screenRecording { return "暂无预览" }
         if target.windowID == nil { return "此窗口暂无可用画面" }
-        if !store.notice.isEmpty { return store.notice }
+        if !store.notice.isEmpty { return store.notice.hasPrefix("正在") ? "正在读取画面…" : "暂时无法预览" }
         if store.unavailable.contains(target.id) { return target.minimized ? "最小化窗口暂无画面" : "此窗口暂时无法预览" }
         return "正在读取画面…"
     }
