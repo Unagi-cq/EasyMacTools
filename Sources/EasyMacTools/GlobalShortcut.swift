@@ -120,6 +120,7 @@ final class NativeTabLease {
 }
 
 private let shortcutSignature: OSType = 0x4D50554C // MPUL
+private let probeSignature: OSType = 0x4D505052 // MPPR, never dispatched to onKey
 
 final class GlobalShortcut {
     private var handler: EventHandlerRef?
@@ -180,6 +181,17 @@ final class GlobalShortcut {
 
     // Background: returns a lease whose watchdog is ready, or nil.
     static func prepareLease() -> NativeTabLease? { NativeTabLease() }
+
+    // Main thread. Registers and immediately releases the chord to learn whether
+    // Carbon accepts it right now. Cmd+Tab is skipped by callers: the system holds
+    // it until the native lease releases it.
+    static func probe(keyCode: UInt32, modifiers: UInt32) -> OSStatus {
+        var ref: EventHotKeyRef?
+        let status = RegisterEventHotKey(keyCode, modifiers, EventHotKeyID(signature: probeSignature, id: 1),
+                                         GetEventDispatcherTarget(), UInt32(kEventHotKeyExclusive), &ref)
+        if let ref { UnregisterEventHotKey(ref) }
+        return status
+    }
 
     // Main thread: install the handler and take over the configured chord.
     // Only an explicitly configured Cmd+Tab needs the native reservation lease; any other

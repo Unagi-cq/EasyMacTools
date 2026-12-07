@@ -16,6 +16,7 @@ final class WindowSwitcher: ObservableObject {
     @Published private(set) var shortcutKeyCode: UInt32
     @Published private(set) var shortcutModifiers: UInt32
     @Published private(set) var isRecordingShortcut = false
+    @Published private(set) var recordingNotice = ""
     @Published private(set) var inputMonitoring = CGPreflightListenEventAccess()
     @Published private(set) var listenerDetail = "尚未启动"
     @Published private(set) var shortcutCount = 0
@@ -232,6 +233,21 @@ final class WindowSwitcher: ObservableObject {
         let carbon = ShortcutFormat.carbonModifiers(from: event.modifierFlags)
         guard ShortcutFormat.hasPrimaryModifier(carbon) else { return }
         if ShortcutFormat.isLeftOptionTab(keyCode: code, modifiers: carbon), !ShortcutFormat.leftOptionHeld() { return }
+        let name = ShortcutFormat.describe(keyCode: code, modifiers: carbon)
+        if let reason = ShortcutFormat.reservedReason(keyCode: code, modifiers: carbon) {
+            recordingNotice = "\(name) 不可用：\(reason)。请换一个组合"
+            return
+        }
+        if !ShortcutFormat.needsNativeTakeover(keyCode: code, modifiers: carbon) {
+            let status = GlobalShortcut.probe(keyCode: code, modifiers: carbon)
+            guard status == noErr else {
+                recordingNotice = status == OSStatus(eventHotKeyExistsErr)
+                    ? "\(name) 已被其他程序占用。请换一个组合"
+                    : "系统不接受 \(name)（\(status)）。请换一个组合"
+                ShortcutTrace.write("shortcut probe rejected status=\(status)")
+                return
+            }
+        }
         setShortcut(keyCode: code, modifiers: carbon)
     }
 

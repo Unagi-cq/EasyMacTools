@@ -87,6 +87,13 @@ shortcutDefaults.set(1, forKey: "switcherShortcutVersion")
 shortcutDefaults.set(Int(kVK_ANSI_K), forKey: "switcherKeyCode")
 precondition(ShortcutFormat.load(defaults: shortcutDefaults).keyCode == UInt32(kVK_ANSI_K))
 precondition(ShortcutFormat.load(defaults: shortcutDefaults).modifiers == UInt32(cmdKey))
+precondition(ShortcutFormat.reservedReason(keyCode: 12, modifiers: UInt32(cmdKey)) != nil)            // Cmd+Q
+precondition(ShortcutFormat.reservedReason(keyCode: 49, modifiers: UInt32(cmdKey)) != nil)            // Cmd+Space
+precondition(ShortcutFormat.reservedReason(keyCode: 126, modifiers: UInt32(controlKey)) != nil)       // Ctrl+Up
+precondition(ShortcutFormat.reservedReason(keyCode: 21, modifiers: UInt32(cmdKey | shiftKey)) != nil) // Cmd+Shift+4
+precondition(ShortcutFormat.reservedReason(keyCode: 48, modifiers: UInt32(optionKey)) == nil)         // default
+precondition(ShortcutFormat.reservedReason(keyCode: 48, modifiers: UInt32(cmdKey)) == nil)            // Cmd+Tab stays allowed
+precondition(ShortcutFormat.reservedReason(keyCode: 40, modifiers: UInt32(cmdKey | optionKey)) == nil) // Cmd+Opt+K
 shortcutDefaults.removePersistentDomain(forName: shortcutDomain)
 print("PASS: Left Alt+Tab default, old default migration, custom chords and forward-only selection")
 var gate = ModifierReleaseGate()

@@ -241,7 +241,9 @@ struct SettingsView: View {
                     }
                 }
                 HStack {
-                    Text(switcher.isRecordingShortcut ? "按下组合键，Esc 取消（15 秒内有效）" : "连续按键循环，松开修饰键确认")
+                    Text(switcher.isRecordingShortcut
+                         ? (switcher.recordingNotice.isEmpty ? "按下组合键，Esc 取消（15 秒内有效）" : switcher.recordingNotice)
+                         : "连续按键循环，松开修饰键确认")
                         .font(.caption).foregroundStyle(switcher.isRecordingShortcut ? Color.orange : Color.secondary)
                     Spacer()
                     Button(switcher.isRecordingShortcut ? "取消" : "自定义") {

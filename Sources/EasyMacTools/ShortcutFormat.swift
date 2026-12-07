@@ -70,6 +70,18 @@ enum ShortcutFormat {
         modifiers & UInt32(cmdKey | optionKey | controlKey) != 0
     }
 
+    // Chords that would break everyday editing or system features if taken
+    // globally. Returns why, so the recorder can explain the rejection.
+    static func reservedReason(keyCode: UInt32, modifiers: UInt32) -> String? {
+        let cmd = UInt32(cmdKey), shift = UInt32(shiftKey), ctrl = UInt32(controlKey)
+        let editing: Set<UInt32> = [0, 1, 3, 6, 7, 8, 9, 12, 13, 16, 17, 31, 35, 45, 43, 4, 46]  // A S F Z X C V Q W Y T O P N , H M
+        if modifiers == cmd, editing.contains(keyCode) { return "这是常用的编辑或窗口快捷键" }
+        if keyCode == 49, (modifiers == cmd || modifiers == ctrl) { return "这是 Spotlight 或输入法切换快捷键" }
+        if modifiers == cmd | shift, [20, 21, 23].contains(keyCode) { return "这是系统截屏快捷键" }  // 3 4 5
+        if modifiers == ctrl, (123...126).contains(keyCode) { return "这是调度中心和桌面切换快捷键" }
+        return nil
+    }
+
     private static let namedKeys: [UInt32: String] = [
         0: "A", 1: "S", 2: "D", 3: "F", 4: "H", 5: "G", 6: "Z", 7: "X", 8: "C", 9: "V",
         11: "B", 12: "Q", 13: "W", 14: "E", 15: "R", 16: "Y", 17: "T",
