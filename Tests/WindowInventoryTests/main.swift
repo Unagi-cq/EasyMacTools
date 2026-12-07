@@ -1,6 +1,20 @@
 import AppKit
 import ApplicationServices
 
+// Activation must stay window-scoped even when two windows belong to the same
+// process or an AX element cannot be mapped to a WindowServer record.
+precondition(WindowActivationScope.resolve(isWindow: true, trusted: true, hasRecord: true) == .windowID)
+precondition(WindowActivationScope.resolve(isWindow: true, trusted: true, hasRecord: false) == .accessibilityWindow)
+precondition(WindowActivationScope.resolve(isWindow: true, trusted: false, hasRecord: true) == .permissionRequired)
+precondition(WindowActivationScope.resolve(isWindow: true, trusted: false, hasRecord: false) == .permissionRequired)
+precondition(WindowActivationScope.resolve(isWindow: false, trusted: true, hasRecord: false) == .application)
+precondition(WindowActivationScope.resolve(isWindow: false, trusted: false, hasRecord: false) == .application)
+let exactRequest = WindowFocusResult(activated: true, raiseStatus: nil, focusedStatus: nil, exactWindowRequested: true)
+precondition(exactRequest.message == "已请求精确窗口切换")
+let deniedRequest = WindowFocusResult(activated: false, raiseStatus: nil, focusedStatus: nil, fallback: .accessibilityRequired)
+precondition(deniedRequest.message == "精确窗口切换需要辅助功能权限")
+print("PASS: window selections never fall back to whole-app activation")
+
 // Read-only integration check, including the real AX-denied fallback path.
 // Do not log window titles or capture any pixels during this test.
 let running = NSWorkspace.shared.runningApplications

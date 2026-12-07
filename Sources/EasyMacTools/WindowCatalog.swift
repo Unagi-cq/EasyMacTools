@@ -37,19 +37,33 @@ struct WindowFocusResult {
     let focusedStatus: Int32?
     var fallback: Fallback = .windowUnavailable
     var reachedTargetSpace: Bool? = nil
+    var exactWindowRequested = false
     var message: String {
         if reachedTargetSpace == false { return "未能切换到目标窗口所在的桌面" }
-        if raiseStatus == 0 || focusedStatus == 0 { return "已请求精确窗口切换" }
+        if exactWindowRequested || raiseStatus == 0 || focusedStatus == 0 { return "已请求精确窗口切换" }
         if reachedTargetSpace == true { return "已切换到目标桌面" }
         if activated {
             return fallback == .accessibilityRequired ? "已切换应用。精确窗口定位需要辅助功能权限"
                 : "已切换应用。未能定位选中的窗口"
         }
+        if fallback == .accessibilityRequired { return "精确窗口切换需要辅助功能权限" }
         return "目标窗口当前不可用"
     }
     var trace: String {
-        let resolved = raiseStatus == 0 || focusedStatus == 0
-        return "appActivated=\(activated), AXRaise=\(raiseStatus.map(String.init) ?? "n/a"), AXFocus=\(focusedStatus.map(String.init) ?? "n/a"), targetSpaceReached=\(reachedTargetSpace.map(String.init) ?? "n/a"), fallback=\(resolved ? "n/a" : fallback.rawValue)"
+        let resolved = exactWindowRequested || raiseStatus == 0 || focusedStatus == 0
+        return "appActivated=\(activated), exactWindowRequested=\(exactWindowRequested), AXRaise=\(raiseStatus.map(String.init) ?? "n/a"), AXFocus=\(focusedStatus.map(String.init) ?? "n/a"), targetSpaceReached=\(reachedTargetSpace.map(String.init) ?? "n/a"), fallback=\(resolved ? "n/a" : fallback.rawValue)"
+    }
+}
+
+// A concrete window selection must never fall back to activating its whole
+// app: on multiple displays that can raise unrelated sibling windows.
+enum WindowActivationScope: Equatable {
+    case application, windowID, accessibilityWindow, permissionRequired
+
+    static func resolve(isWindow: Bool, trusted: Bool, hasRecord: Bool) -> Self {
+        guard isWindow else { return .application }
+        guard trusted else { return .permissionRequired }
+        return hasRecord ? .windowID : .accessibilityWindow
     }
 }
 
@@ -351,9 +365,14 @@ enum WindowCatalog {
         guard !target.app.isTerminated, shouldContinue() else { return unavailable }
         let record = activationRecord(for: target)
         guard !target.hasWindowServerRecord || record != nil, shouldContinue() else { return unavailable }
-        guard AXIsProcessTrusted() else {
-            return WindowFocusResult(activated: activate(target.app), raiseStatus: nil, focusedStatus: nil,
+        switch WindowActivationScope.resolve(isWindow: target.isWindow, trusted: AXIsProcessTrusted(), hasRecord: record != nil) {
+        case .application:
+            return WindowFocusResult(activated: activate(target.app), raiseStatus: nil, focusedStatus: nil)
+        case .permissionRequired:
+            return WindowFocusResult(activated: false, raiseStatus: nil, focusedStatus: nil,
                                      fallback: .accessibilityRequired)
+        case .windowID, .accessibilityWindow:
+            break
         }
 
         let appElement = AXUIElementCreateApplication(target.app.processIdentifier)
@@ -363,17 +382,34 @@ enum WindowCatalog {
         }
         let cached = validCachedWindow(for: target)
         guard let window = cached ?? locateWindow(for: target, in: appElement, record: record) else {
-            guard target.windowID != nil || target.window == nil,
-                  shouldContinue() else { return unavailable }
-            return WindowFocusResult(activated: activate(target.app), raiseStatus: nil, focusedStatus: nil)
+            // A CG-only target still has an exact identity even if AXWindows
+            // cannot resolve it. Do not substitute a different application window.
+            guard let record, shouldContinue() else { return unavailable }
+            if target.app.isHidden { target.app.unhide() }
+            guard shouldContinue() else { return unavailable }
+            let requested = requestWindowActivation(record)
+            return WindowFocusResult(activated: requested, raiseStatus: nil, focusedStatus: nil,
+                                     exactWindowRequested: requested)
         }
 
         guard shouldContinue() else { return unavailable }
-        target.app.unhide()
-        AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        if target.app.isHidden { target.app.unhide() }
+        if target.minimized || record?.onScreen != true {
+            let minimized: Bool? = attribute(window, kAXMinimizedAttribute)
+            if minimized == true { AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
+        }
         guard shouldContinue() else { return unavailable }
-        let activated = activate(target.app, unhide: false)
+        // Use the same window-specific activation path on the current Space
+        // as on other Spaces. App activation before AXRaise can bring every
+        // Chrome window forward, including those on another monitor.
+        let currentRecord = record ?? identifier(window).flatMap { id in
+            records(appPIDs: [target.app.processIdentifier], checkSpaces: false).first { $0.id == id }
+        }
         guard shouldContinue() else { return unavailable }
+        let requested = currentRecord.map(requestWindowActivation) ?? false
+        guard shouldContinue() else { return unavailable }
+        // If the optional WindowServer bridge is missing, use only this AX
+        // window. Never fall back to app.activate() for a window selection.
         var (focused, raised) = focus(window, in: appElement)
         if cached != nil, focused != .success, raised != .success,
            focused == .invalidUIElement || raised == .invalidUIElement,
@@ -384,8 +420,17 @@ enum WindowCatalog {
         }
         let fallback: WindowFocusResult.Fallback = focused == .apiDisabled || raised == .apiDisabled
             ? .accessibilityRequired : .windowUnavailable
-        return WindowFocusResult(activated: activated, raiseStatus: raised.rawValue,
-                                 focusedStatus: focused.rawValue, fallback: fallback)
+        return WindowFocusResult(activated: requested || (target.app.isActive && (focused == .success || raised == .success)),
+                                 raiseStatus: raised.rawValue, focusedStatus: focused.rawValue,
+                                 fallback: fallback, exactWindowRequested: requested)
+    }
+
+    private static func requestWindowActivation(_ record: WindowRecord) -> Bool {
+        guard let api = windowActivationAPI else { return false }
+        var process = ProcessSerialNumber()
+        let userGeneratedActivation: UInt32 = 0x200
+        return api.getProcess(record.pid, &process) == noErr
+            && api.setFront(&process, record.id, userGeneratedActivation) == 0
     }
 
     private static func focusOffscreen(_ target: SwitchTarget, record: WindowRecord, in app: AXUIElement,
@@ -400,13 +445,8 @@ enum WindowCatalog {
         // Activating only the app can bring up a different window of that same
         // app. Ask WindowServer to activate the exact ID, even if AXWindows
         // won't expose that window until its Space becomes active.
-        var process = ProcessSerialNumber()
-        let userGeneratedActivation: UInt32 = 0x200
         guard shouldContinue() else { return failed }
-        let requested = windowActivationAPI.map { api in
-            api.getProcess(record.pid, &process) == noErr
-                && api.setFront(&process, record.id, userGeneratedActivation) == 0
-        } ?? false
+        let requested = requestWindowActivation(record)
         if !requested {
             guard shouldContinue(), let window = validCachedWindow(for: target) ?? locateWindow(for: target, in: app, record: record),
                   shouldContinue(), AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success else { return failed }
@@ -425,17 +465,18 @@ enum WindowCatalog {
                 if let window {
                     let (focused, raised) = focus(window, in: app)
                     return WindowFocusResult(activated: true, raiseStatus: raised.rawValue,
-                                             focusedStatus: focused.rawValue, reachedTargetSpace: true)
+                                             focusedStatus: focused.rawValue, reachedTargetSpace: true,
+                                             exactWindowRequested: requested)
                 }
             }
             Thread.sleep(forTimeInterval: 0.03)
         } while ProcessInfo.processInfo.systemUptime < deadline
         return WindowFocusResult(activated: reachedTargetSpace, raiseStatus: nil, focusedStatus: nil,
-                                 reachedTargetSpace: reachedTargetSpace)
+                                 reachedTargetSpace: reachedTargetSpace, exactWindowRequested: requested)
     }
 
-    private static func activate(_ app: NSRunningApplication, unhide: Bool = true) -> Bool {
-        if unhide { app.unhide() }
+    private static func activate(_ app: NSRunningApplication) -> Bool {
+        if app.isHidden { app.unhide() }
         if #available(macOS 14.0, *) { return app.activate() }
         return app.activate(options: [.activateIgnoringOtherApps])
     }

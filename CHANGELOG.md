@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+## v0.4.0 — 左 Alt+Tab、精确切窗与稳定菜单栏
+
+- 修复多屏幕独立窗口切换：按选中的窗口 ID 激活，避免先激活整个应用导致 Chrome 等应用的其他窗口同时前置；无法定位目标时不再回退到整个应用。
 - 菜单栏指标使用固定宽度的左对齐数值区域，电池图标也预留固定位置；数字位数、网速单位或暂时缺失的读数变化时，菜单栏宽度保持稳定。
 
 - 网络采样改为 NET_RT_IFLIST2 的 64 位字节计数，避免 32 位累计流量回绕造成的速率异常。
@@ -13,6 +16,12 @@
 - 优先使用辅助功能确认的真实窗口，过滤未确认的当前桌面辅助表面及后台隐藏记录，保留独立多窗口和可确认的跨桌面窗口。
 - 减少窗口枚举中的额外 IPC 与 Space 查询，限制辅助功能请求超时；快捷键录制时临时释放旧绑定，避免录制冲突。
 - 增加默认快捷键迁移、窗口过滤、网络接口读取和多组件回归测试；托管 CI 验证组件配置，真实 Mac 验证图像渲染，避免虚拟 Metal 驱动中止测试；更新中英文文档与官网。
+
+**English highlights**
+
+- The window switcher now defaults to Left Alt+Tab. Repeated presses cycle forward, releasing Alt confirms, and saved custom shortcuts carry over.
+- Window activation targets the selected window on its display or Space. The catalog filters unconfirmed helper windows and retains separate windows from the same app.
+- The menu bar shows all selected metrics together with fixed-width readings. Network sampling uses 64-bit counters, and battery readings update on power-source events.
 
 ## v0.3.6 — 跨桌面窗口切换与界面优化
 

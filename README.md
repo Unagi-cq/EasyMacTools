@@ -14,20 +14,20 @@
 | 内存 | 已用、可用、App、联动（wired）、压缩及缓存估算 |
 | 电池 | 电量、供电方式、充电状态、剩余时间、循环次数与容量估算；电源事件驱动更新 |
 | 网络 | Wi-Fi / Ethernet 接口实时上传和下载速率，64 位流量计数 |
-| 菜单栏 | CPU、内存、电池、网络可同时显示，自定义顺序、图标、字体和显示密度 |
+| 菜单栏 | CPU、内存、电池、网络可同时显示。固定宽度的数值区域保持布局稳定，自定义顺序、图标、字体和显示密度 |
 | 偏好设置 | 登录启动、刷新间隔（1/2/3/5/10 秒）、独立面板组件配置 |
 | 窗口切换 | 左 Alt+Tab 循环切换、可自定义快捷键、独立多窗口、画面预览与最小化窗口恢复 |
 
 默认仅监控资源。窗口切换功能默认关闭，不使用云服务，不上传监控数据。
 
-> 本文介绍 main 分支的最新源码功能。尚未发布的改动见 [更新日志](CHANGELOG.md#unreleased)，安装包以 GitHub Releases 对应版本为准。
+> v0.4.0 将默认窗口快捷键改为左 Alt（Option）+ Tab。已有自定义组合键会保留。详见 [v0.4.0 发布说明](https://github.com/Unagi-cq/EasyMacTools/releases/tag/v0.4.0)。
 
 ## 🚀 快速开始
 
 从 [GitHub Releases](https://github.com/Unagi-cq/EasyMacTools/releases/latest) 下载适合芯片的 DMG 或 ZIP：M 系列选择 `arm64`，Intel 选择 `x86_64`。打开 DMG 后将 App 拖入「应用程序」。可使用随附的 `SHA256SUMS.txt` 校验下载。
 
 - macOS 13 Ventura 或更新版本。
-- Apple Silicon 已本地测试；Intel 需通过 CI 与实际设备进一步验证。
+- Apple Silicon 和 Intel 安装包均通过对应架构的构建与逻辑测试。实际切窗和系统授权请以本机表现为准。
 - 从源码构建需要 Swift 5.9+（Xcode 或 Command Line Tools）。
 
 ```bash
@@ -60,9 +60,11 @@ open dist/EasyMacTools.app
 | 左 Alt（Option）+ Tab | 循环选择下一个窗口 |
 | 松开左 Alt | 确认切换 |
 
+切换时，EasyMacTools 会按所选窗口的 ID 请求激活，避免同一应用在其他屏幕上的窗口被一起带到前台。缺少辅助功能权限或目标已关闭时，切换会结束，并在「高级诊断」中显示结果。
+
 在设置的「切换快捷键」一栏可以看到实际组合键，点击「自定义」录制或「恢复默认」还原。旧默认 Command+Tab 会迁移至左 Alt+Tab，其他已保存组合键保留。默认不占用 macOS 原生 Command+Tab。
 
-窗口列表优先使用辅助功能确认的真实窗口；当辅助功能读取失败时才回退到当前可见的 WindowServer 记录。可确认的其他桌面窗口仍保留，同一应用的多个真实窗口独立列出，不按应用或窗口标题合并。系统未提供窗口标题时，切换器会尝试通过 SkyLight 确认窗口是否属于其他桌面。SkyLight 和窗口 ID 桥接可能随 macOS 更新失效。仅自定义为 Command+Tab 时才接管系统原生快捷键，关闭时尝试恢复；注册失败则回退。基本资源监控无需辅助功能授权。
+窗口列表优先采用辅助功能已确认的窗口，并保留可确认归属的其他桌面窗口。同一应用的多个真实窗口独立列出。辅助功能无法读取时，可见的 WindowServer 窗口仍可用于列表，精确切换需要辅助功能授权。跨桌面识别使用 SkyLight，兼容性可能随 macOS 更新变化。选择 Command+Tab 作为自定义组合键时，EasyMacTools 会接管原生快捷键，并在关闭时尝试恢复。
 
 ## 🛡️ 隐私及限制
 
@@ -112,12 +114,12 @@ GitHub Actions 配置为在 Apple Silicon 与 Intel macOS runner 上编译并运
 ## 📦 官网与自动发布
 
 - 官网源码在 `docs/`。推送该目录的变更到 `main` 后，`Deploy product website` 工作流自动部署到 [GitHub Pages](https://unagi-cq.github.io/EasyMacTools/)。
-- 发布版本时，先更新 `Info.plist` 中的 `CFBundleShortVersionString`、递增 `CFBundleVersion`，并在 `CHANGELOG.md` 添加对应版本说明。提交后推送与版本一致的标签：
+- 发布时更新 `Info.plist` 的版本号和构建号，把 `CHANGELOG.md` 中完成的 Unreleased 条目移到对应版本下。提交后推送与版本号匹配的标签，例如 `v0.4.1`。
 
 ```bash
 git push origin main
-git tag v0.2.2                  # 示例：须与 Info.plist 的 0.2.2 一致
-git push origin v0.2.2
+git tag -a v0.4.1 -m "EasyMacTools v0.4.1"
+git push origin v0.4.1
 ```
 
 `Build and publish Release` 将在 Apple Silicon 和 Intel runner 上运行测试、构建并校验 App，再生成两个架构的 DMG、ZIP 和统一 `SHA256SUMS.txt`。全部构建成功才公开 Release；版本标签不匹配或已公开的版本会被拒绝，避免覆盖已发布资产。也可在 Actions 中手动运行，填写已有版本标签；所有构建固定到该标签对应的提交，重试时无需移动标签。

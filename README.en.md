@@ -10,19 +10,19 @@
 - CPU and memory monitoring with optional history charts.
 - Event-driven battery charge, power source, estimated time, cycles and cached capacity diagnostics.
 - Real-time upload and download rates on physical network interfaces using 64-bit byte counters.
-- Display CPU, memory, battery and network modules together in the menu bar. Configure menu bar and dashboard module selection and order independently; customize icons, fonts, and refresh intervals.
+- Display CPU, memory, battery and network together in the menu bar. Fixed-width readings keep the layout stable when values or units change. Configure modules, order, icons, fonts and refresh intervals.
 - Login item integration and a standalone preferences window.
-- Optional customizable window-level Left Alt+Tab switcher, with Accessibility-based window activation and application-level fallback.
+- Optional customizable window-level Left Alt+Tab switcher, with targeted window activation.
 
 Built with Swift, SwiftUI and AppKit, without third-party runtime dependencies. Monitoring and preferences stay on your Mac. Window switching is disabled by default.
 
-> This README describes the latest source on main. See [Unreleased changes](CHANGELOG.md#unreleased); downloadable builds reflect their respective GitHub Release versions.
+> v0.4.0 changes the default window shortcut to Left Alt (Option)+Tab and keeps saved custom shortcuts. See the [release notes](https://github.com/Unagi-cq/EasyMacTools/releases/tag/v0.4.0).
 
 ## Getting started
 
 Download a DMG or ZIP from [GitHub Releases](https://github.com/Unagi-cq/EasyMacTools/releases/latest): choose `arm64` for Apple Silicon or `x86_64` for Intel. Drag the app from the DMG into Applications. Use the included `SHA256SUMS.txt` to verify downloads.
 
-Requires macOS 13+ and Swift 5.9+ (Xcode or Command Line Tools). Apple Silicon has been locally tested; Intel requires further CI and hardware validation.
+Requires macOS 13 or later. Apple Silicon and Intel packages are built and tested on their respective architectures. Building from source requires Swift 5.9 or later with Xcode or Command Line Tools.
 
 ```bash
 git clone https://github.com/Unagi-cq/EasyMacTools.git
@@ -45,6 +45,8 @@ An ad-hoc signed rebuild can require fresh permission grants. If macOS Settings 
 - Release Left Alt to confirm.
 - The shortcut is displayed as individual keycaps. Record a custom chord or reset to the default in Preferences. The old default Command+Tab migrates to Left Alt+Tab; other saved custom chords are preserved. The default leaves the native Command+Tab switcher untouched.
 
+The switcher requests activation by window ID so a selection targets one window, including on another display or Space. If Accessibility access is missing or the target has closed, the switch ends and Advanced Diagnostics shows the result.
+
 The switcher uses private SkyLight APIs, an optional AX-to-window-ID bridge, and a best-effort restoration watchdog. When macOS withholds window titles, the switcher can use SkyLight to confirm that a window belongs to a Space. macOS updates can change the behavior of these APIs. Independent WindowServer IDs keep real windows from the same application separate. A successful Accessibility enumeration is authoritative for current-Space windows; otherwise visible WindowServer records provide a fallback. Optional previews use ScreenCaptureKit only while the switcher is visible and after Screen Recording authorization. Frames stay in memory, are cleared on dismissal or disabling previews, and are never saved or uploaded; no audio is captured. Protected or minimized windows may not provide a preview. The app does not capture arbitrary keyboard input.
 
 ## Development
@@ -58,7 +60,7 @@ Tests cover selection logic, window filtering, live resource sampling and menu b
 
 ## Website and releases
 
-The static website lives in `docs/` and deploys to GitHub Pages when that directory changes on `main`. To release, update `CFBundleShortVersionString` and increment `CFBundleVersion` in `Info.plist`, add a matching `CHANGELOG.md` entry, commit, then push a matching tag such as `v0.2.2`. Actions tests both native architectures, packages ZIPs and DMGs, generates checksums, and publishes only after all builds pass. Manual dispatch accepts an existing version tag and builds its exact commit, allowing retries without moving tags. Already published versions cannot be replaced.
+The static website lives in `docs/` and deploys to GitHub Pages when that directory changes on `main`. To release, update `CFBundleShortVersionString`, increment `CFBundleVersion` in `Info.plist`, move the completed Unreleased entries under the matching version in `CHANGELOG.md`, and push the commit and tag. Actions tests both native architectures, packages ZIPs and DMGs, generates checksums, and publishes after both builds pass. Manual dispatch accepts an existing tag and builds its exact commit.
 
 Preview: `python3 -m http.server 4173 --directory docs`. Package locally after building: `bash ./Scripts/package-release.sh`. Outputs go to `artifacts/`. Automated builds are ad-hoc signed and not notarized.
 

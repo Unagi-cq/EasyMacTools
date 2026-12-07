@@ -236,7 +236,7 @@
               </div>
             </div>
             <div class="dashboard-bottom">
-              <span class="sample-status"></span> 每 1 秒刷新<span
+              <span class="sample-status"></span> CPU / 网络每 1 秒采样<span
                 class="local-indicator"
                 ><svg class="icon"><use href="#i-lock" /></svg> 本机数据</span
               >
@@ -349,7 +349,7 @@
                 <p>
                   查看资源占用与采样趋势，了解内存分布、电池供电状态，以及网络上传下载速率。电池随系统电源事件更新，64 位网络计数让流量采样更稳定。
                 </p>
-                <p class="detail-note">支持 1 / 2 / 3 / 5 / 10 秒刷新间隔。</p>
+                <p class="detail-note">CPU、内存和网络支持 1 / 2 / 3 / 5 / 10 秒采样间隔。</p>
               </div>
             </div>
             <div
@@ -404,7 +404,7 @@
                   在 App
                   中自由选择 CPU、内存、电池与网络组件，多个已启用组件可同时显示，调整顺序、图标、字体与密度。菜单栏和监控面板可以分别配置。
                 </p>
-                <p class="detail-note">设置自动保存在你的 Mac 上。</p>
+                <p class="detail-note">数值位数、网速单位或电池状态变化时，菜单栏组件保持原有宽度。</p>
               </div>
             </div>
             <div
@@ -445,10 +445,10 @@
                 <h3>在窗口之间，找到节奏。</h3>
                 <p>
                   按住 <kbd>左 Alt</kbd> 连续按 <kbd>Tab</kbd> 循环选择窗口，松开 Alt
-                  即可切换。不需要另外的方向键。设置中可以直接查看键帽并自定义组合键，默认保留系统 Command+Tab。
+                  即可切换。选择一个窗口后，EasyMacTools 会按该窗口请求聚焦，避免把同一应用在其他屏幕上的窗口一起带到前台。
                 </p>
                 <p class="detail-note">
-                  默认关闭。优先显示辅助功能确认的真实窗口，过滤隐藏辅助窗口；同一应用的多个真实窗口与可确认的跨桌面窗口独立列出。精确聚焦需要辅助功能权限，预览需要屏幕录制权限。
+                  在「偏好设置 → 窗口切换」中开启，自定义快捷键并查看权限。精确聚焦需要辅助功能权限，卡片预览需要屏幕录制权限。
                 </p>
               </div>
             </div>
@@ -622,6 +622,12 @@ open dist/EasyMacTools.app</code></pre>
               不需要。默认仅启用系统监控。窗口切换是单独选择的实验性功能，使用私有
               SkyLight
               API。精确聚焦需要辅助功能权限，画面预览需要屏幕录制权限。部分最小化、受保护、全屏或跨桌面窗口可能没有可用画面。
+            </p>
+          </details>
+          <details>
+            <summary>升级后，为什么默认快捷键变成了左 Alt + Tab？</summary>
+            <p>
+              从 v0.4.0 起，按住左 Alt（Option）并重复按 Tab 选择窗口，松开左 Alt 即可确认。旧默认 Command+Tab 会迁移至左 Alt+Tab，其他已保存的自定义组合键会保留。可在「偏好设置 → 窗口切换 → 切换快捷键」录制组合键或恢复默认。
             </p>
           </details>
           <details>
