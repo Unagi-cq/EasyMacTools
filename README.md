@@ -107,7 +107,7 @@ EasyMacTools/
 └── test.sh
 ```
 
-GitHub Actions 配置为在 Apple Silicon 与 Intel macOS runner 上编译并运行逻辑测试。实际窗口切换、系统授权和图形界面仍需真实设备验证。
+GitHub Actions 配置为在 Apple Silicon 与 Intel macOS runner 上编译并运行逻辑测试。托管虚拟机只运行菜单栏组件配置检查，真实 Mac 上的测试还会验证图像渲染；实际窗口切换、系统授权和图形界面仍需真实设备验证。
 
 ## 📦 官网与自动发布
 

@@ -10,7 +10,7 @@
 - CPU and memory monitoring with optional history charts.
 - Event-driven battery charge, power source, estimated time, cycles and cached capacity diagnostics.
 - Real-time upload and download rates on physical network interfaces using 64-bit byte counters.
-- Display CPU, memory, battery and network modules together in the menu bar; customize their order, icons, fonts and refresh intervals independently from the dashboard.
+- Display CPU, memory, battery and network modules together in the menu bar. Configure menu bar and dashboard module selection and order independently; customize icons, fonts, and refresh intervals.
 - Login item integration and a standalone preferences window.
 - Optional customizable window-level Left Alt+Tab switcher, with Accessibility-based window activation and application-level fallback.
 
@@ -54,7 +54,7 @@ bash ./test.sh
 bash ./build.sh
 ```
 
-Tests cover selection logic, window filtering, live resource sampling and composite menu bar rendering. GitHub Actions is configured for Apple Silicon and Intel macOS builds. System UI and permissions still require manual testing. See the [contribution guide](CONTRIBUTING.md) and [security policy](SECURITY.md).
+Tests cover selection logic, window filtering, live resource sampling and menu bar configuration. GitHub Actions builds both Apple Silicon and Intel targets. Composite image rendering is tested on physical Macs; hosted CI skips GPU-backed rendering because virtual Metal drivers can abort. System UI and permissions still require manual testing. See the [contribution guide](CONTRIBUTING.md) and [security policy](SECURITY.md).
 
 ## Website and releases
 

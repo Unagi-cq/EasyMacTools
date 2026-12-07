@@ -54,7 +54,7 @@ struct MenuLabel: View {
     @ObservedObject var monitor: SystemMonitor
     @ObservedObject var preferences: Preferences
 
-    private var modules: [MonitorModule] { preferences.showMenuMetrics ? preferences.menuModules : [] }
+    var modules: [MonitorModule] { preferences.showMenuMetrics ? preferences.menuModules : [] }
     private var design: Font.Design { preferences.monospaced ? .monospaced : .default }
     private var cpu: String { percent(monitor.cpu, decimals: 1) }
     private var usedMemory: String { monitor.memory.map { gib($0.used) } ?? "—" }
