@@ -30,6 +30,14 @@ struct NativeTabAPI {
     }
 }
 
+// Written by the pipe's readability handler, read by init after the semaphore.
+private final class WatchdogHandshake: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ready = false
+    func record(_ data: Data) { lock.lock(); ready = data.first == 1; lock.unlock() }
+    var isReady: Bool { lock.lock(); defer { lock.unlock() }; return ready }
+}
+
 // Child process restores the original states on parent death, including force quit.
 // On normal shutdown the parent restores them itself and sends a disarm byte.
 final class NativeTabLease {
@@ -64,17 +72,18 @@ final class NativeTabLease {
         let ready = Pipe()
         child.standardOutput = ready
         let acknowledgement = DispatchSemaphore(value: 0)
+        let handshake = WatchdogHandshake()
         let reader = ready.fileHandleForReading
         reader.readabilityHandler = { handle in
-            // Signal on EOF too. The guard below checks child.isRunning, so an early
-            // exit fails fast instead of waiting out the full timeout.
-            _ = handle.availableData
+            // Signal on EOF too so an early exit fails fast. Only the child's ready byte
+            // counts as success; EOF and child.isRunning alone do not.
+            handshake.record(handle.availableData)
             acknowledgement.signal()
             handle.readabilityHandler = nil
         }
         do { try child.run() } catch { reader.readabilityHandler = nil; return nil }
         // Wait for the child to resolve the restoration API before handing over.
-        guard acknowledgement.wait(timeout: .now() + 2) == .success, child.isRunning else {
+        guard acknowledgement.wait(timeout: .now() + 2) == .success, handshake.isReady, child.isRunning else {
             reader.readabilityHandler = nil
             try? pipe.fileHandleForWriting.close()
             if child.isRunning { child.terminate() }
