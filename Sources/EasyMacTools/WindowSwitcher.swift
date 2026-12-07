@@ -207,6 +207,7 @@ final class WindowSwitcher: ObservableObject {
     func beginShortcutRecording() {
         guard recordMonitor == nil else { return }
         isRecordingShortcut = true
+        recordingNotice = ""
         // Release the existing global hotkey so recording the same combination
         // reaches this local monitor instead of opening the switcher.
         if listening { uninstallShortcut(reason: "recording shortcut") }
