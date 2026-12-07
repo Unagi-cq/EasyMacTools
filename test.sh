@@ -9,3 +9,12 @@ swiftc -module-cache-path "$CLANG_MODULE_CACHE_PATH" Sources/EasyMacTools/Window
 .build/window-inventory-tests
 swiftc -module-cache-path "$CLANG_MODULE_CACHE_PATH" Sources/EasyMacTools/WindowPreviewQueue.swift Tests/WindowPreviewTests/main.swift -o .build/window-preview-tests
 .build/window-preview-tests
+
+# Link the real SwiftUI views without the application entry point. Verify
+# that enabling more modules renders a wider single menu-bar template image.
+app_sources=()
+for source in Sources/EasyMacTools/*.swift; do
+    [[ "$source" == */EntryPoint.swift ]] || app_sources+=("$source")
+done
+swiftc -parse-as-library -target "$(uname -m)-apple-macosx13.0" -module-cache-path "$CLANG_MODULE_CACHE_PATH" "${app_sources[@]}" Tests/MenuLabelTests/main.swift -o .build/menu-label-tests
+.build/menu-label-tests

@@ -63,7 +63,26 @@ struct MenuLabel: View {
     private var upload: String { speed(monitor.network?.upload) }
     private var download: String { speed(monitor.network?.download) }
 
-    var body: some View {
+    // MenuBarExtra bridges its label to an NSStatusItem. A composite HStack
+    // can be reduced to its first supported label by that bridge. Render all
+    // enabled modules into one intrinsic-sized template image instead.
+    @MainActor var body: some View {
+        Image(nsImage: renderedImage() ?? NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: AppInfo.name) ?? NSImage(size: NSSize(width: 18, height: 18)))
+            .renderingMode(.template)
+            .accessibilityLabel(Text(verbatim: ([AppInfo.name] + modules.map(accessibleMetric)).joined(separator: "，")))
+    }
+
+    @MainActor func renderedImage() -> NSImage? {
+        let renderer = ImageRenderer(content: metrics
+            .foregroundStyle(Color.black)
+            .environment(\.colorScheme, .light))
+        renderer.scale = 2
+        let image = renderer.nsImage
+        image?.isTemplate = true
+        return image
+    }
+
+    private var metrics: some View {
         HStack(spacing: preferences.compact ? 10 : 14) {
             if modules.isEmpty {
                 Image(systemName: "waveform.path.ecg")
@@ -72,9 +91,7 @@ struct MenuLabel: View {
             }
         }
         .font(.system(size: preferences.compact ? 11.5 : 12.5, weight: .medium, design: design))
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: ([AppInfo.name] + modules.map(accessibleMetric)).joined(separator: "，")))
+        .fixedSize(horizontal: true, vertical: true)
     }
 
     private func metric(_ module: MonitorModule) -> some View {
