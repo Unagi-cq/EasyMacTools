@@ -166,6 +166,9 @@ let rates = newNetwork.rates(since: priorNetwork, elapsed: 2)!
 precondition(rates.download == 1000 && rates.upload == 500)
 precondition(priorNetwork.rates(since: newNetwork, elapsed: 2) == nil)
 precondition(newNetwork.rates(since: priorNetwork, elapsed: 0) == nil)
+let liveInterfaces = NetworkCounters.readPhysicalInterfaces()
+precondition(liveInterfaces != nil, "NET_RT_IFLIST2 should be readable")
+precondition(!(liveInterfaces ?? [:]).isEmpty)
 precondition(Preferences.modules(["memory", "cpu", "memory", "unknown"], fallback: []) == [.memory, .cpu])
 let testDomain = "com.unagi.easymactools.test.\(UUID().uuidString)"
 let defaults = UserDefaults(suiteName: testDomain)!
