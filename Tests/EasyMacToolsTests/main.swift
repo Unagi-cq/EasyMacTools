@@ -94,6 +94,12 @@ precondition(ShortcutFormat.reservedReason(keyCode: 21, modifiers: UInt32(cmdKey
 precondition(ShortcutFormat.reservedReason(keyCode: 48, modifiers: UInt32(optionKey)) == nil)         // default
 precondition(ShortcutFormat.reservedReason(keyCode: 48, modifiers: UInt32(cmdKey)) == nil)            // Cmd+Tab stays allowed
 precondition(ShortcutFormat.reservedReason(keyCode: 40, modifiers: UInt32(cmdKey | optionKey)) == nil) // Cmd+Opt+K
+precondition(ShortcutFormat.keyName(76) == "Enter")
+precondition(ShortcutFormat.keyName(117) == "⌦")
+precondition(ShortcutFormat.keyName(64) == "F17")
+precondition(ShortcutFormat.keyName(82) == "小键盘 0")
+precondition(ShortcutFormat.keyName(48) == "Tab")
+precondition(!ShortcutFormat.keyName(0).hasPrefix("键 "))  // A resolves on any layout
 shortcutDefaults.removePersistentDomain(forName: shortcutDomain)
 print("PASS: Left Alt+Tab default, old default migration, custom chords and forward-only selection")
 var gate = ModifierReleaseGate()
