@@ -130,6 +130,7 @@ let previousRevision = refreshedSelection.revision
 precondition(refreshedSelection.reconcile(previous: ["first", "selected", "third"],
                                           fresh: ["third", "selected", "new AX window"]) == ["selected", "third", "new AX window"])
 precondition(refreshedSelection.index == 0 && refreshedSelection.revision == previousRevision)
+refreshedSelection.select(0, count: 3)  // the user picked "selected"
 precondition(refreshedSelection.reconcile(previous: ["selected", "third", "new AX window"],
                                           fresh: ["third", "new AX window"]) == nil)
 refreshedSelection.begin(count: 0)
@@ -140,6 +141,11 @@ precondition(refreshedSelection.index == 1)
 refreshedSelection.invalidate()
 precondition(refreshedSelection.revision != latestRevision)
 print("PASS: latest windows preserve selection, remove stale rows, and invalidate older session revisions")
+var automaticSelection = SwitcherSelection()
+automaticSelection.begin(count: 3)  // automatic pick: index 1
+precondition(automaticSelection.reconcile(previous: ["front", "helper", "doc"],
+                                          fresh: ["front", "doc"]) == ["front", "doc"])
+precondition(automaticSelection.index == 1)  // re-picked "doc", no cancel
 
 // Two Chrome windows can have identical titles and overlapping frames. Their
 // WindowServer IDs must stay distinct, and AX matching must be one-to-one.

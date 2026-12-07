@@ -3,9 +3,12 @@ import Foundation
 struct SwitcherSelection {
     private(set) var index = 0
     private(set) var revision = 0
+    // False while the index is still the automatic first pick.
+    private(set) var userMoved = false
 
     mutating func begin(count: Int, verified: [Bool]? = nil) {
         invalidate()
+        userMoved = false
         index = initialIndex(count: count, verified: verified)
     }
 
@@ -31,16 +34,23 @@ struct SwitcherSelection {
             index = initialIndex(count: ordered.count)
             return ordered
         }
-        guard let selectedIndex = ordered.firstIndex(of: previous[index]) else { return nil }
+        guard let selectedIndex = ordered.firstIndex(of: previous[index]) else {
+            // The user never chose the vanished window; pick again instead of cancelling.
+            guard !userMoved else { return nil }
+            index = initialIndex(count: ordered.count)
+            return ordered
+        }
         index = selectedIndex
         return ordered
     }
 
     mutating func cycle(count: Int) {
+        userMoved = true
         guard count > 0 else { index = 0; return }
         index = (index + 1) % count
     }
     mutating func select(_ index: Int, count: Int) {
+        userMoved = true
         if (0..<count).contains(index) { self.index = index }
     }
 }
