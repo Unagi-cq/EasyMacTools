@@ -8,13 +8,15 @@
 ## Features
 
 - CPU and memory monitoring with optional history charts.
-- Battery charge, power source, estimated time, cycles and capacity.
-- Real-time upload and download rates on physical network interfaces.
-- Customizable menu bar and dashboard modules, ordering, icons, fonts and refresh intervals.
+- Event-driven battery charge, power source, estimated time, cycles and cached capacity diagnostics.
+- Real-time upload and download rates on physical network interfaces using 64-bit byte counters.
+- Display CPU, memory, battery and network modules together in the menu bar. Configure menu bar and dashboard module selection and order independently; customize icons, fonts, and refresh intervals.
 - Login item integration and a standalone preferences window.
-- Optional window-level Command+Tab switcher, with Accessibility-based window activation and application-level fallback.
+- Optional customizable window-level Left Alt+Tab switcher, with Accessibility-based window activation and application-level fallback.
 
 Built with Swift, SwiftUI and AppKit, without third-party runtime dependencies. Monitoring and preferences stay on your Mac. Window switching is disabled by default.
+
+> This README describes the latest source on main. See [Unreleased changes](CHANGELOG.md#unreleased); downloadable builds reflect their respective GitHub Release versions.
 
 ## Getting started
 
@@ -33,18 +35,17 @@ Use the menu bar icon for metrics and the gear for settings. If you regularly bu
 
 ## Window switching
 
-Enable the optional switcher in Preferences → Window Switching. Choose a card size in Window Appearance. The cards wrap and scroll vertically if the list exceeds the screen. Grant Accessibility access for precise window activation and Screen Recording access for previews. Some macOS versions require an app restart after granting capture permission. Avoid conflicts with other shortcuts.
+Enable the optional switcher in Preferences → Window Switching. Choose a card size in Window Scope & Appearance. The cards wrap and scroll vertically if the list exceeds the screen. Grant Accessibility access for precise window activation and Screen Recording access for previews. Some macOS versions require an app restart after granting capture permission. Avoid conflicts with other shortcuts.
 
 Only normal windows appear. Hidden toolbars, internal helpers, tiny surfaces and apps without windows are excluded. Separate windows from the same app and identifiable document windows on other Spaces are retained. Opt into minimized windows in Settings. All permission controls and explanations live in Settings; the switcher itself shows no authorization prompts.
 
-An ad-hoc signed rebuild can require fresh permission grants. If macOS Settings lists EasyMacTools but the running app still reports no access, use the Finder button in Window Switching settings to locate that copy. Remove the stale entry, add and enable the current copy, then restart EasyMacTools.
+An ad-hoc signed rebuild can require fresh permission grants. If macOS Settings lists EasyMacTools but the running app still reports no access, expand Advanced Diagnostics in Window Switching settings and locate the current app in Finder. Remove the stale entry, add and enable the current copy, then restart EasyMacTools.
 
-- Command+Tab: next window; Command+Shift+Tab: previous window.
-- Command+Left/Right: change selection.
-- Release Command or press Enter: confirm.
-- Command+Esc: cancel.
+- Hold Left Alt (Option) and press Tab repeatedly to cycle through windows.
+- Release Left Alt to confirm.
+- The shortcut is displayed as individual keycaps. Record a custom chord or reset to the default in Preferences. The old default Command+Tab migrates to Left Alt+Tab; other saved custom chords are preserved. The default leaves the native Command+Tab switcher untouched.
 
-The switcher uses private SkyLight APIs, an optional AX-to-window-ID bridge, and a best-effort restoration watchdog. When macOS withholds window titles, the switcher can use SkyLight to confirm that a window belongs to a Space. macOS updates can change the behavior of these APIs. Independent WindowServer IDs keep multiple windows from the same application separate, including the first shortcut before the AX cache loads. Optional previews use ScreenCaptureKit only while the switcher is visible and after Screen Recording authorization. Frames stay in memory, are cleared on dismissal or disabling previews, and are never saved or uploaded; no audio is captured. Protected or minimized windows may not provide a preview. The app does not capture arbitrary keyboard input.
+The switcher uses private SkyLight APIs, an optional AX-to-window-ID bridge, and a best-effort restoration watchdog. When macOS withholds window titles, the switcher can use SkyLight to confirm that a window belongs to a Space. macOS updates can change the behavior of these APIs. Independent WindowServer IDs keep real windows from the same application separate. A successful Accessibility enumeration is authoritative for current-Space windows; otherwise visible WindowServer records provide a fallback. Optional previews use ScreenCaptureKit only while the switcher is visible and after Screen Recording authorization. Frames stay in memory, are cleared on dismissal or disabling previews, and are never saved or uploaded; no audio is captured. Protected or minimized windows may not provide a preview. The app does not capture arbitrary keyboard input.
 
 ## Development
 
@@ -53,7 +54,7 @@ bash ./test.sh
 bash ./build.sh
 ```
 
-GitHub Actions is configured for Apple Silicon and Intel macOS builds. System UI and permissions still require manual testing. See the [contribution guide](CONTRIBUTING.md) and [security policy](SECURITY.md).
+Tests cover selection logic, window filtering, live resource sampling and menu bar configuration. GitHub Actions builds both Apple Silicon and Intel targets. Composite image rendering is tested on physical Macs; hosted CI skips GPU-backed rendering because virtual Metal drivers can abort. System UI and permissions still require manual testing. See the [contribution guide](CONTRIBUTING.md) and [security policy](SECURITY.md).
 
 ## Website and releases
 

@@ -23,6 +23,8 @@ struct WindowInventory {
     let statusSummary: String
     var excludedWindowIDs: Set<CGWindowID> = []
     var minimizedWindowIDs: Set<CGWindowID> = []
+    // Only these apps need CG-only fallback for current-Space windows.
+    var cgFallbackPIDs: Set<pid_t> = []
 }
 
 struct WindowFocusResult {
@@ -120,6 +122,16 @@ enum WindowCatalog {
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
         return value as? T
     }
+    private static func attributeStatus<T>(_ element: AXUIElement, _ name: String) -> (T?, AXError) {
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+        return (status == .success ? value as? T : nil, status)
+    }
+    // Setting the timeout on the system-wide element changes the default for every
+    // element this process creates, including window elements from AXWindows.
+    private static let messagingTimeout: Void = {
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.4)
+    }()
     private static func bounds(_ element: AXUIElement) -> CGRect? {
         guard let position: AXValue = attribute(element, kAXPositionAttribute),
               let size: AXValue = attribute(element, kAXSizeAttribute) else { return nil }
@@ -148,7 +160,7 @@ enum WindowCatalog {
             var record = WindowRecord(id: id, pid: pid, title: title, bounds: rect,
                 onScreen: info[kCGWindowIsOnscreen as String] as? Bool ?? false, rank: rank)
             if checkSpaces, !record.onScreen, !skipSpaceLookup.contains(id),
-               record.needsSpaceLookup || record.isNormalCandidate {
+               record.needsSpaceLookup || !record.title.isEmpty {
                 if connection == nil { connection = spaceAPI?.connection() ?? 0 }
                 let connection = connection ?? 0
                 let memberships = spaces(for: id, connection: connection)
@@ -169,17 +181,18 @@ enum WindowCatalog {
             title: !record.title.isEmpty ? record.title : (cached?.title ?? "\(app.localizedName ?? "应用") · 窗口 \(number)"),
             window: cached?.window, minimized: !record.onScreen && (cached?.minimized ?? false),
             bounds: record.bounds, windowID: record.id, hasWindowServerRecord: true,
-            otherSpace: record.onScreen ? false : record.otherSpace)
+            otherSpace: record.onScreen ? false : (record.otherSpace ?? cached?.otherSpace))
     }
 
     // First keypress uses the same visible-window policy as the AX inventory.
     // Never substitute an app with no eligible windows as an extra fake row.
     static func quickTargets(apps: [NSRunningApplication], cached: [SwitchTarget], frontPID: pid_t?,
                              includeMinimized: Bool = false, excludedWindowIDs: Set<CGWindowID> = [],
-                             minimizedWindowIDs: Set<CGWindowID> = [], includeAXOnly: Bool = false) -> [SwitchTarget] {
+                             minimizedWindowIDs: Set<CGWindowID> = [], includeAXOnly: Bool = false,
+                             checkSpaces: Bool = true, cgFallbackPIDs: Set<pid_t>? = nil) -> [SwitchTarget] {
         let apps = regularApps(apps)
         let records = records(appPIDs: Set(apps.map(\.processIdentifier)),
-                              skipSpaceLookup: excludedWindowIDs)
+                              skipSpaceLookup: excludedWindowIDs, checkSpaces: checkSpaces)
         let recordsByPID = Dictionary(grouping: records, by: \.pid)
         let cacheByPID = Dictionary(grouping: cached, by: { $0.app.processIdentifier })
         var result: [(target: SwitchTarget, rank: Int)] = []
@@ -190,13 +203,21 @@ enum WindowCatalog {
             let cachedByID = Dictionary(prior.compactMap { target in target.windowID.map { ($0, target) } },
                                         uniquingKeysWith: { first, _ in first })
             var addedIDs: Set<String> = []
-            for record in appRecords {
+            for var record in appRecords {
                 let previous = cachedByID[record.id]
                 let knownMinimized = minimizedWindowIDs.contains(record.id)
                 if excludedWindowIDs.contains(record.id), !knownMinimized || !record.onScreen { continue }
                 let wasMinimized = knownMinimized || previous?.minimized == true
                 if !includeMinimized, wasMinimized, !record.onScreen { continue }
-                guard record.isNormalCandidate || previous?.window != nil,
+                // Reuse already confirmed cross-Space membership for the fast
+                // keydown scan, but never infer it from an empty window title.
+                if !checkSpaces, !record.onScreen, previous?.otherSpace == true {
+                    record.markCachedOtherSpace()
+                }
+                let axComplete = cgFallbackPIDs.map { !$0.contains(pid) } ?? false
+                let confirmedAX = previous?.window != nil
+                    && (record.onScreen || record.otherSpace == true || wasMinimized || app.isHidden)
+                guard confirmedAX || record.allowsUnmatched(axEnumerationComplete: axComplete),
                       addedIDs.insert(record.identity).inserted else { continue }
                 let item = target(record, app: app, cached: previous, number: addedIDs.count)
                 result.append((item, record.rank + (record.onScreen ? 0 : 10000)))
@@ -218,12 +239,14 @@ enum WindowCatalog {
     }
 
     static func collect(apps: [NSRunningApplication], frontPID: pid_t?, includeMinimized: Bool = false) -> WindowInventory {
+        _ = messagingTimeout
         let apps = regularApps(apps)
         let recordsByPID = Dictionary(grouping: records(appPIDs: Set(apps.map(\.processIdentifier))), by: \.pid)
         var result: [(SwitchTarget, Int)] = []
         var statuses: [Int32: Int] = [:]
         var excluded: Set<CGWindowID> = []
         var minimizedWindowIDs: Set<CGWindowID> = []
+        var cgFallbackPIDs: Set<pid_t> = []
         let trusted = AXIsProcessTrusted()
         for (appIndex, app) in apps.enumerated() {
             let pid = app.processIdentifier
@@ -233,12 +256,23 @@ enum WindowCatalog {
                 : ([], nil, AXError.apiDisabled)
             statuses[status.rawValue, default: 0] += 1
             let recordsByID = windows.isEmpty ? [:] : Dictionary(appRecords.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            var axComplete = status == .success
             var used: Set<UInt32> = []
             var seenAX: Set<AXUIElement> = []
             for (index, window) in windows.enumerated() {
                 guard seenAX.insert(window).inserted else { continue }
-                let role: String? = attribute(window, kAXRoleAttribute)
-                guard role == kAXWindowRole else { continue }
+                let (role, roleStatus): (String?, AXError) = attributeStatus(window, kAXRoleAttribute)
+                // A timeout means the app stopped answering mid-scan. Its remaining windows
+                // would each cost another timeout, so keep the WindowServer rows instead.
+                if roleStatus == .cannotComplete {
+                    statuses[roleStatus.rawValue, default: 0] += 1
+                    axComplete = false
+                    break
+                }
+                guard role == kAXWindowRole else {
+                    if let id = identifier(window) { used.insert(id); excluded.insert(id) }
+                    continue
+                }
                 let subrole: String? = attribute(window, kAXSubroleAttribute)
                 let title: String = attribute(window, kAXTitleAttribute) ?? ""
                 let minimized: Bool = attribute(window, kAXMinimizedAttribute) ?? false
@@ -252,12 +286,16 @@ enum WindowCatalog {
                     record = WindowMatching.match(id: nil, title: title, bounds: rect, records: candidates, used: used)
                 }
                 let id = record?.id ?? exactID
-                let normal = subrole == kAXStandardWindowSubrole || subrole == nil
                 let normalCGWindow = record?.isNormalCandidate == true
                 let documentSized = rect.map { $0.width >= 120 && $0.height >= 80 } ?? minimized
-                let closeButton: AXUIElement? = !normalCGWindow && subrole == kAXStandardWindowSubrole && documentSized
+                let closeButton: AXUIElement? = (!normalCGWindow || subrole == nil) && documentSized
                     ? attribute(window, kAXCloseButtonAttribute) : nil
-                guard normal, normalCGWindow || closeButton != nil else {
+                let normal = subrole == kAXStandardWindowSubrole || (subrole == nil && closeButton != nil)
+                // AX can also expose hidden helper windows. A standard window
+                // must be visible, on another Space, minimized, app-hidden, or
+                // genuinely AX-only with a close button.
+                let defensible = normalCGWindow || (closeButton != nil && (minimized || app.isHidden || record == nil))
+                guard normal, documentSized || normalCGWindow, defensible else {
                     // Consume nonstandard AX IDs so the CG merge cannot re-add
                     // floating panels or system dialogs we just excluded.
                     if let id { used.insert(id); excluded.insert(id) }
@@ -268,11 +306,9 @@ enum WindowCatalog {
                     if let id { used.insert(id); excluded.insert(id) }
                     continue
                 }
-                if id == nil, !minimized, candidates.contains(where: { WindowMatching.sameBounds($0.bounds, rect) }) {
-                    // Ambiguous AX windows are represented by their independent
-                    // WindowServer rows, rather than duplicated or guessed.
-                    continue
-                }
+                // Without an exact ID, keep a confirmed AX window under its
+                // own identity rather than guessing between overlapping CG
+                // surfaces. The authoritative merge below will not duplicate it.
                 if let id { guard used.insert(id).inserted else { continue } }
                 let target = SwitchTarget(id: id.map { "\(pid):window:\($0)" } ?? "\(pid):ax:\(CFHash(window))", app: app,
                     title: title.isEmpty ? "\(app.localizedName ?? "应用") · 窗口 \(index + 1)" : title,
@@ -282,8 +318,13 @@ enum WindowCatalog {
                 let isFront = pid == frontPID && focused.map { CFEqual($0, window) } == true
                 result.append((target, isFront ? -1 : (record.map { $0.rank + ($0.onScreen ? 0 : 10000) } ?? 15000 + appIndex * 100 + index)))
             }
-            // Include missing windows even if AX returned a partial success.
+            // A successful AX enumeration is authoritative for the current
+            // Space. Do not add unrecognized CG surfaces as phantom windows.
+            // Cross-Space records can be absent from AXWindows, so retain them
+            // only when their membership is independently confirmed.
+            if !axComplete { cgFallbackPIDs.insert(pid) }
             for (index, record) in candidates.enumerated() where !used.contains(record.id) {
+                guard record.allowsUnmatched(axEnumerationComplete: axComplete) else { continue }
                 result.append((target(record, app: app, number: index + 1), record.rank + (record.onScreen ? 0 : 10000)))
             }
         }
@@ -291,7 +332,7 @@ enum WindowCatalog {
         let count = targets.filter(\.isWindow).count
         let summary = statuses.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: ",")
         return WindowInventory(targets: targets, windowCount: count, appFallbackCount: targets.count - count,
-                               statusSummary: summary, excludedWindowIDs: excluded, minimizedWindowIDs: minimizedWindowIDs)
+                               statusSummary: summary, excludedWindowIDs: excluded, minimizedWindowIDs: minimizedWindowIDs, cgFallbackPIDs: cgFallbackPIDs)
     }
 
     private static func accessibleWindows(pid: pid_t, readFocused: Bool) -> ([AXUIElement], AXUIElement?, AXError) {
@@ -305,6 +346,7 @@ enum WindowCatalog {
     }
 
     static func focus(_ target: SwitchTarget, shouldContinue: () -> Bool = { true }) -> WindowFocusResult {
+        _ = messagingTimeout
         let unavailable = WindowFocusResult(activated: false, raiseStatus: nil, focusedStatus: nil)
         guard !target.app.isTerminated, shouldContinue() else { return unavailable }
         let record = activationRecord(for: target)

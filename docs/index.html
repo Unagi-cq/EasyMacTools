@@ -243,7 +243,7 @@
             </div>
           </div>
           <div class="floating-shortcut">
-            <div class="shortcut-keys"><kbd>⌘</kbd><kbd>tab</kbd></div>
+            <div class="shortcut-keys"><kbd>左 Alt</kbd><kbd>Tab</kbd></div>
             <span>工作切换，顺手一点。</span
             ><svg class="icon"><use href="#i-window" /></svg>
           </div>
@@ -318,7 +318,7 @@
               <svg class="icon"><use href="#i-window" /></svg
               ><span
                 ><strong>窗口之间，流畅切换</strong
-                ><small>可选的窗口级 Command + Tab</small></span
+                ><small>可选的窗口级左 Alt + Tab</small></span
               ><span class="tab-indicator" aria-hidden="true"></span>
             </button>
           </div>
@@ -347,7 +347,7 @@
                 <span class="mini-label">系统监控</span>
                 <h3>现在的状态，不必猜。</h3>
                 <p>
-                  查看资源占用与采样趋势，了解内存分布、电池供电状态，以及网络上传下载速率。需要的信息，一次看清。
+                  查看资源占用与采样趋势，了解内存分布、电池供电状态，以及网络上传下载速率。电池随系统电源事件更新，64 位网络计数让流量采样更稳定。
                 </p>
                 <p class="detail-note">支持 1 / 2 / 3 / 5 / 10 秒刷新间隔。</p>
               </div>
@@ -364,7 +364,7 @@
                 <div class="demo-menubar" aria-label="菜单栏示例">
                   <span data-preview="cpu">CPU 12%</span
                   ><span data-preview="memory">MEM 48%</span
-                  ><span data-preview="battery">BAT 86%</span>
+                  ><span data-preview="battery">BAT 86%</span><span data-preview="network">↑ 12 KB/s ↓ 2 MB/s</span>
                 </div>
                 <div class="demo-toggles">
                   <label
@@ -388,6 +388,11 @@
                       type="checkbox"
                       data-module="battery"
                       checked /><span class="toggle" aria-hidden="true"></span
+                  ></label><label
+                    ><svg class="icon"><use href="#i-network" /></svg>网络<input
+                      type="checkbox"
+                      data-module="network"
+                      checked /><span class="toggle" aria-hidden="true"></span
                   ></label>
                 </div>
                 <span class="demo-label">试着开关组件 · 网页交互演示</span>
@@ -397,7 +402,7 @@
                 <h3>只显示你在意的。</h3>
                 <p>
                   在 App
-                  中自由选择组件与排列顺序，调整图标、字体与显示密度。菜单栏和监控面板可以分别配置，各有各的节奏。
+                  中自由选择 CPU、内存、电池与网络组件，多个已启用组件可同时显示，调整顺序、图标、字体与密度。菜单栏和监控面板可以分别配置。
                 </p>
                 <p class="detail-note">设置自动保存在你的 Mac 上。</p>
               </div>
@@ -439,11 +444,11 @@
                 <span class="mini-label">窗口切换 · 实验性功能</span>
                 <h3>在窗口之间，找到节奏。</h3>
                 <p>
-                  用熟悉的 <kbd>⌘</kbd> <kbd>Tab</kbd> 选择窗口，松开 Command
-                  即可切换。同一应用的多个窗口独立列出，选中可识别的跨桌面窗口时会切换到对应的桌面或全屏空间。
+                  按住 <kbd>左 Alt</kbd> 连续按 <kbd>Tab</kbd> 循环选择窗口，松开 Alt
+                  即可切换。不需要另外的方向键。设置中可以直接查看键帽并自定义组合键，默认保留系统 Command+Tab。
                 </p>
                 <p class="detail-note">
-                  默认关闭。精确聚焦需要辅助功能权限，卡片预览需要屏幕录制权限。使用私有系统 API，兼容性可能随系统更新变化。
+                  默认关闭。优先显示辅助功能确认的真实窗口，过滤隐藏辅助窗口；同一应用的多个真实窗口与可确认的跨桌面窗口独立列出。精确聚焦需要辅助功能权限，预览需要屏幕录制权限。
                 </p>
               </div>
             </div>
@@ -523,6 +528,7 @@
               <span class="release-version">GitHub Releases</span>
               <span>· macOS 13 或更新版本</span>
             </p>
+            <p class="source-version-note">功能介绍基于 main 最新源码，未发布的改动可<a href="https://github.com/Unagi-cq/EasyMacTools/blob/main/CHANGELOG.md#unreleased">查看更新日志</a>或从下方源码构建；安装包以对应 Release 为准。</p>
           </div>
           <div class="install-guide">
             <div class="install-heading">
@@ -621,7 +627,7 @@ open dist/EasyMacTools.app</code></pre>
           <details>
             <summary>更新后，为什么系统设置里有 App，权限却没生效？</summary>
             <p>
-              临时签名的新版可能需要重新授权。在「偏好设置 → 窗口切换」点「定位当前 App」确认路径。如果同名旧条目已经开启，请在 macOS 的「辅助功能」或「屏幕录制」设置里移除旧条目，添加并启用当前 App，再点「重启 EasyMacTools」。
+              临时签名的新版可能需要重新授权。在「偏好设置 → 窗口切换 → 高级诊断」点「定位 App」确认路径。如果同名旧条目已经开启，请在 macOS 的「辅助功能」或「屏幕录制」设置里移除旧条目，添加并启用当前 App，再点「重启应用」。
             </p>
           </details>
           <details>
@@ -629,7 +635,7 @@ open dist/EasyMacTools.app</code></pre>
             <p>
               CPU 采用 Mach
               计数器采样差值；内存与电池容量是估算数据，刷新时间及统计口径也会影响结果。网络统计物理
-              en* 接口，包含局域网流量。电池容量估算不代表系统健康诊断。
+              en* 接口的 64 位字节计数，包含局域网流量。电池容量估算不代表系统健康诊断。
             </p>
           </details>
           <details>

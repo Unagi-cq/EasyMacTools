@@ -54,61 +54,115 @@ struct MenuLabel: View {
     @ObservedObject var monitor: SystemMonitor
     @ObservedObject var preferences: Preferences
 
-    private var modules: [MonitorModule] { preferences.showMenuMetrics ? preferences.menuModules : [] }
+    var modules: [MonitorModule] { preferences.showMenuMetrics ? preferences.menuModules : [] }
     private var design: Font.Design { preferences.monospaced ? .monospaced : .default }
-    private var cpu: String { percent(monitor.cpu, decimals: 1) }
-    private var usedMemory: String { monitor.memory.map { gib($0.used) } ?? "—" }
-    private var totalMemory: String { monitor.memory.map { gib($0.total) } ?? "—" }
-    private var battery: String { percent(monitor.battery?.fraction) }
-    private var upload: String { speed(monitor.network?.upload) }
-    private var download: String { speed(monitor.network?.download) }
+    // Keep the snapshot separate from layout so we can verify that changes
+    // in values (including unavailable readings) never change the status-item size.
+    struct Values {
+        let cpu: String
+        let usedMemory: String
+        let totalMemory: String
+        let battery: String
+        let upload: String
+        let download: String
+        let batterySymbol: String
+    }
 
-    var body: some View {
+    private var values: Values {
+        Values(cpu: percent(monitor.cpu, decimals: 1),
+               usedMemory: monitor.memory.map { gib($0.used) } ?? "—",
+               totalMemory: monitor.memory.map { gib($0.total) } ?? "—",
+               battery: percent(monitor.battery?.fraction),
+               upload: speed(monitor.network?.upload),
+               download: speed(monitor.network?.download),
+               batterySymbol: batterySymbol)
+    }
+
+    // MenuBarExtra bridges its label to an NSStatusItem. A composite HStack
+    // can be reduced to its first supported label by that bridge. Render all
+    // enabled modules into one intrinsic-sized template image instead.
+    @MainActor var body: some View {
+        Image(nsImage: renderedImage() ?? NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: AppInfo.name) ?? NSImage(size: NSSize(width: 18, height: 18)))
+            .renderingMode(.template)
+            .accessibilityLabel(Text(verbatim: ([AppInfo.name] + modules.map(accessibleMetric)).joined(separator: "，")))
+    }
+
+    @MainActor func renderedImage(values snapshot: Values? = nil) -> NSImage? {
+        let renderer = ImageRenderer(content: metrics(snapshot ?? values)
+            .foregroundStyle(Color.black)
+            .environment(\.colorScheme, .light))
+        renderer.scale = 2
+        let image = renderer.nsImage
+        image?.isTemplate = true
+        return image
+    }
+
+    private func metrics(_ values: Values) -> some View {
         HStack(spacing: preferences.compact ? 10 : 14) {
             if modules.isEmpty {
                 Image(systemName: "waveform.path.ecg")
             } else {
-                ForEach(modules) { module in metric(module) }
+                ForEach(modules) { module in metric(module, values: values) }
             }
         }
         .font(.system(size: preferences.compact ? 11.5 : 12.5, weight: .medium, design: design))
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: ([AppInfo.name] + modules.map(accessibleMetric)).joined(separator: "，")))
+        .fixedSize(horizontal: true, vertical: true)
     }
 
-    private func metric(_ module: MonitorModule) -> some View {
+    private func metric(_ module: MonitorModule, values: Values) -> some View {
         HStack(spacing: preferences.compact ? 5 : 7) {
             if preferences.showIcons {
-                Image(systemName: symbol(for: module))
+                Image(systemName: module == .battery ? values.batterySymbol : module.symbol)
                     .font(.system(size: preferences.compact ? 11 : 12, weight: .semibold))
+                    // Battery symbols have different intrinsic widths when
+                    // charging or changing levels; reserve one icon slot.
+                    .frame(width: module == .battery ? (preferences.compact ? 23 : 25) : (preferences.compact ? 15 : 17),
+                           height: preferences.compact ? 14 : 16, alignment: .leading)
             }
             let showName = !preferences.showIcons || !preferences.compact
             switch module {
             case .cpu:
-                Text(showName ? "CPU \(cpu)" : cpu)
+                fixedReading(showName ? "CPU \(values.cpu)" : values.cpu,
+                             reference: showName ? "CPU 888.8%" : "888.8%")
             case .memory:
                 if showName { Text("MEM") }
-                stacked(usedMemory, totalMemory)
+                stacked(values.usedMemory, values.totalMemory, reference: "888.88 GB")
             case .battery:
-                Text(showName ? "BAT \(battery)" : battery)
+                fixedReading(showName ? "BAT \(values.battery)" : values.battery,
+                             reference: showName ? "BAT 888%" : "888%")
             case .network:
-                stacked(preferences.showIcons ? upload : "↑ \(upload)",
-                        preferences.showIcons ? download : "↓ \(download)")
+                stacked(preferences.showIcons ? values.upload : "↑ \(values.upload)",
+                        preferences.showIcons ? values.download : "↓ \(values.download)",
+                        reference: preferences.showIcons ? "888.8 MB/s" : "↓ 888.8 MB/s")
             }
         }
     }
 
-    private func stacked(_ top: String, _ bottom: String) -> some View {
+    // The hidden reference owns the layout, independent of the current reading.
+    // An overlay cannot expand its parent; unusually long readings shrink to
+    // fit the reserved slot instead of pushing neighboring modules sideways.
+    private func fixedReading(_ text: String, reference: String) -> some View {
+        Text(reference)
+            .fixedSize(horizontal: true, vertical: true)
+            .hidden()
+            .overlay(alignment: .leading) {
+                Text(text)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+    }
+
+    private func stacked(_ top: String, _ bottom: String, reference: String) -> some View {
         VStack(alignment: .leading, spacing: -1) {
-            Text(top)
-            Text(bottom)
+            fixedReading(top, reference: reference)
+            fixedReading(bottom, reference: reference)
         }
         .font(.system(size: 9, weight: .medium, design: design))
     }
 
-    private func symbol(for module: MonitorModule) -> String {
-        guard module == .battery, let battery = monitor.battery, let fraction = battery.fraction else { return module.symbol }
+    private var batterySymbol: String {
+        guard let battery = monitor.battery, let fraction = battery.fraction else { return MonitorModule.battery.symbol }
         if battery.charging { return "battery.100percent.bolt" }
         switch fraction {
         case ..<0.125: return "battery.0percent"
@@ -120,11 +174,12 @@ struct MenuLabel: View {
     }
 
     private func accessibleMetric(_ module: MonitorModule) -> String {
+        let reading = values
         switch module {
-        case .cpu: return "CPU 使用率 \(cpu)"
-        case .memory: return "内存已用 \(usedMemory)，总计 \(totalMemory)"
-        case .battery: return "电池 \(battery)"
-        case .network: return "上传 \(upload)，下载 \(download)"
+        case .cpu: return "CPU 使用率 \(reading.cpu)"
+        case .memory: return "内存已用 \(reading.usedMemory)，总计 \(reading.totalMemory)"
+        case .battery: return "电池 \(reading.battery)"
+        case .network: return "上传 \(reading.upload)，下载 \(reading.download)"
         }
     }
 }

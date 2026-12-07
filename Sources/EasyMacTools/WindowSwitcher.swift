@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 import Combine
 import SwiftUI
 import os
@@ -12,6 +13,9 @@ final class WindowSwitcher: ObservableObject {
     @Published private(set) var screenRecording = CGPreflightScreenCaptureAccess()
     @Published private(set) var showMinimizedWindows = UserDefaults.standard.bool(forKey: "switcherShowMinimizedWindows")
     @Published private(set) var cardSize = SwitcherCardSize(rawValue: UserDefaults.standard.string(forKey: "switcherCardSize") ?? "") ?? .medium
+    @Published private(set) var shortcutKeyCode: UInt32
+    @Published private(set) var shortcutModifiers: UInt32
+    @Published private(set) var isRecordingShortcut = false
     @Published private(set) var inputMonitoring = CGPreflightListenEventAccess()
     @Published private(set) var listenerDetail = "尚未启动"
     @Published private(set) var shortcutCount = 0
@@ -21,6 +25,9 @@ final class WindowSwitcher: ObservableObject {
     private var lastInventoryTrace = ""
     private var accessPolicy: SwitcherAccessPolicy {
         SwitcherAccessPolicy(enabled: enabled, registered: listening, accessibilityTrusted: trusted)
+    }
+    var needsNativeTakeover: Bool {
+        ShortcutFormat.needsNativeTakeover(keyCode: shortcutKeyCode, modifiers: shortcutModifiers)
     }
     private let log = Logger(subsystem: "com.unagi.macpulse", category: "Switching")
     @Published private(set) var lastShortcut: Date?
@@ -41,6 +48,7 @@ final class WindowSwitcher: ObservableObject {
     private var cache: [SwitchTarget] = []
     private var excludedWindowIDs: Set<CGWindowID> = []
     private var minimizedWindowIDs: Set<CGWindowID> = []
+    private var cgFallbackPIDs: Set<pid_t> = []
     private var cacheRefreshInProgress = false
     private var generation = 0
     private var active = false
@@ -53,7 +61,12 @@ final class WindowSwitcher: ObservableObject {
     private var verificationDeadline: ContinuousClock.Instant?
     private var pendingFocus: BlockOperation?
     private var timer: Timer?
-    private var workspaceObserver: NSObjectProtocol?
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var scheduledRefresh: DispatchWorkItem?
+    private var lastCatalogRefresh: ContinuousClock.Instant?
+    private var staleCatalogTimer: Timer?
+    private var registrationInProgress = false
+    private var recordMonitor: Any?
     private var panel: NSPanel?
     private let queue = DispatchQueue(label: "com.unagi.easymactools.windows", qos: .userInitiated)
     private let focusQueue: OperationQueue = {
@@ -65,12 +78,16 @@ final class WindowSwitcher: ObservableObject {
     }()
 
     init() {
+        let shortcut = ShortcutFormat.load()
+        shortcutKeyCode = shortcut.keyCode
+        shortcutModifiers = shortcut.modifiers
         timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             self?.checkPermissions()
-            self?.refreshCatalog()
         }
+        timer?.tolerance = 0.5
         if let timer { RunLoop.main.add(timer, forMode: .common) }
-        workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+        let center = NSWorkspace.shared.notificationCenter
+        workspaceObservers.append(center.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] _ in
             guard let self else { return }
@@ -78,8 +95,24 @@ final class WindowSwitcher: ObservableObject {
                 _ = self.globalShortcut.reassertNativeReservation()
             }
             self.checkPermissions()
+            self.scheduleCatalogRefresh()
+        })
+        for name in [NSWorkspace.didLaunchApplicationNotification,
+                     NSWorkspace.didTerminateApplicationNotification,
+                     NSWorkspace.didUnhideApplicationNotification,
+                     NSWorkspace.activeSpaceDidChangeNotification] {
+            workspaceObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.scheduleCatalogRefresh()
+            })
+        }
+        let staleTimer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+            guard let self, !self.active else { return }
+            if let last = self.lastCatalogRefresh, ContinuousClock.now - last < .seconds(30) { return }
             self.refreshCatalog()
         }
+        staleTimer.tolerance = 10
+        staleCatalogTimer = staleTimer
+        RunLoop.main.add(staleTimer, forMode: .common)
         ShortcutTrace.write("EasyMacTools v\(AppInfo.version) started; AX trusted=\(trusted), screen recording=\(screenRecording)")
         globalShortcut.onKey = { [weak self] id in self?.handleShortcut(id) }
         quitObserver = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
@@ -92,11 +125,14 @@ final class WindowSwitcher: ObservableObject {
 
     deinit {
         timer?.invalidate()
-        if let workspaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver) }
+        scheduledRefresh?.cancel()
+        staleCatalogTimer?.invalidate()
+        for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         releaseTimer?.invalidate()
         previewTimer?.invalidate()
         maintenanceTimer?.invalidate()
         pendingFocus?.cancel()
+        if let recordMonitor { NSEvent.removeMonitor(recordMonitor) }
         if let quitObserver { NotificationCenter.default.removeObserver(quitObserver) }
         globalShortcut.stop()
     }
@@ -131,6 +167,51 @@ final class WindowSwitcher: ObservableObject {
         UserDefaults.standard.set(value, forKey: "switcherShowMinimizedWindows")
         invalidateCatalog()
         refreshCatalog()
+    }
+
+    func setShortcut(keyCode: UInt32, modifiers: UInt32) {
+        if isRecordingShortcut { endShortcutRecording(restart: false) }
+        guard keyCode != shortcutKeyCode || modifiers != shortcutModifiers else {
+            if enabled { retryShortcut() }
+            return
+        }
+        shortcutKeyCode = keyCode
+        shortcutModifiers = modifiers
+        UserDefaults.standard.set(Int(keyCode), forKey: "switcherKeyCode")
+        UserDefaults.standard.set(Int(modifiers), forKey: "switcherModifiers")
+        ShortcutTrace.write("shortcut changed to \(ShortcutFormat.describe(keyCode: keyCode, modifiers: modifiers))")
+        guard enabled else { return }
+        uninstallShortcut(reason: "shortcut changed")
+        retryShortcut()
+    }
+
+    func beginShortcutRecording() {
+        guard recordMonitor == nil else { return }
+        isRecordingShortcut = true
+        // Release the existing global hotkey so recording the same combination
+        // reaches this local monitor instead of opening the switcher.
+        if listening { uninstallShortcut(reason: "recording shortcut") }
+        recordMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            self?.handleRecordedKey(event)
+            return nil
+        }
+    }
+
+    func endShortcutRecording(restart: Bool = true) {
+        if let monitor = recordMonitor { NSEvent.removeMonitor(monitor) }
+        recordMonitor = nil
+        isRecordingShortcut = false
+        if restart, enabled { retryShortcut() }
+    }
+
+    private func handleRecordedKey(_ event: NSEvent) {
+        let code = UInt32(event.keyCode)
+        guard code != 53 else { endShortcutRecording(); return }  // Esc cancels
+        guard !ShortcutFormat.isModifierKey(code) else { return }
+        let carbon = ShortcutFormat.carbonModifiers(from: event.modifierFlags)
+        guard ShortcutFormat.hasPrimaryModifier(carbon) else { return }
+        if ShortcutFormat.isLeftOptionTab(keyCode: code, modifiers: carbon), !ShortcutFormat.leftOptionHeld() { return }
+        setShortcut(keyCode: code, modifiers: carbon)
     }
 
     func requestScreenRecording() {
@@ -199,6 +280,7 @@ final class WindowSwitcher: ObservableObject {
     }
 
     func retryShortcut() {
+        guard !isRecordingShortcut else { return }
         // Registration changes only on launch, opt-in, or an explicit retry.
         // Privacy checks are independent of owning the Carbon hotkey.
         switch accessPolicy.registrationAction {
@@ -208,12 +290,36 @@ final class WindowSwitcher: ObservableObject {
             return
         case .start: break
         }
-        listening = globalShortcut.start()
-        listenerDetail = globalShortcut.detail
-        ShortcutTrace.write("registration: \(listening) \(listenerDetail)")
-        repairCount = globalShortcut.repairCount
-        verificationDeadline = globalShortcut.requiresVerification ? ContinuousClock.now.advanced(by: .seconds(30)) : nil
-        if listening { startMaintenance() }
+        guard !registrationInProgress else { return }
+        registrationInProgress = true
+        listenerDetail = "正在注册快捷键…"
+        let keyCode = shortcutKeyCode
+        let modifiers = shortcutModifiers
+        let native = needsNativeTakeover
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let prepared = native ? GlobalShortcut.prepareLease() : nil
+            DispatchQueue.main.async {
+                guard let self else { prepared?.stop(); return }
+                self.registrationInProgress = false
+                // The user may have turned the switcher off while we waited.
+                guard self.enabled, !self.isRecordingShortcut else { prepared?.stop(); return }
+                guard self.shortcutKeyCode == keyCode, self.shortcutModifiers == modifiers else {
+                    prepared?.stop()
+                    self.retryShortcut()
+                    return
+                }
+                self.listening = self.globalShortcut.start(with: prepared, keyCode: keyCode, modifiers: modifiers)
+                self.listenerDetail = self.globalShortcut.detail
+                ShortcutTrace.write("registration: \(self.listening) \(self.listenerDetail)")
+                self.repairCount = self.globalShortcut.repairCount
+                self.verificationDeadline = self.globalShortcut.requiresVerification
+                    ? ContinuousClock.now.advanced(by: .seconds(30)) : nil
+                if self.listening {
+                    self.startMaintenance()
+                    self.refreshCatalog()
+                }
+            }
+        }
     }
 
     // Keep hotkey ownership independent of the overlay's lifetime. A new
@@ -222,14 +328,14 @@ final class WindowSwitcher: ObservableObject {
         guard accessPolicy.acceptsShortcut else { return false }
         if let deadline = verificationDeadline, ContinuousClock.now >= deadline {
             uninstallShortcut(reason: "shortcut delivery not confirmed before deadline")
-            listenerDetail = "30 秒内未收到 Cmd+Tab · 已恢复原生切换器，可重试快捷键"
+            listenerDetail = "30 秒内未收到快捷键 · 已释放注册，可重试"
             return false
         }
         if let failure = globalShortcut.maintain() {
             log.error("Stopping shortcut: \(failure, privacy: .public)")
             ShortcutTrace.write("maintenance failed: \(failure)")
             uninstallShortcut(reason: failure)
-            listenerDetail = failure + " · 已尝试恢复原生切换器，可重试快捷键"
+            listenerDetail = failure + " · 可重试快捷键"
             return false
         }
         if repairCount != globalShortcut.repairCount { repairCount = globalShortcut.repairCount }
@@ -238,9 +344,12 @@ final class WindowSwitcher: ObservableObject {
 
     private func startMaintenance() {
         maintenanceTimer?.invalidate()
-        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+        // App activation already reasserts the reservation (see init). This timer only
+        // catches changes that arrive without an activation, such as a Dock restart.
+        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             _ = self?.maintainShortcut()
         }
+        timer.tolerance = 0.5
         maintenanceTimer = timer
         RunLoop.main.add(timer, forMode: .common)
     }
@@ -263,11 +372,25 @@ final class WindowSwitcher: ObservableObject {
         cache = []
         excludedWindowIDs = []
         minimizedWindowIDs = []
+        cgFallbackPIDs = []
         windowInventoryDetail = "正在读取窗口"
+    }
+
+    // Coalesce bursts of workspace notifications into one inventory scan.
+    private func scheduleCatalogRefresh(after delay: TimeInterval = 0.5) {
+        guard enabled else { return }
+        scheduledRefresh?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.scheduledRefresh = nil
+            self?.refreshCatalog()
+        }
+        scheduledRefresh = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func refreshCatalog() {
         guard enabled, !cacheRefreshInProgress else { return }
+        lastCatalogRefresh = ContinuousClock.now
         cacheRefreshInProgress = true
         let version = generation
         let session = active ? selection.revision : nil
@@ -281,7 +404,7 @@ final class WindowSwitcher: ObservableObject {
             let live = session.map { _ in
                 WindowCatalog.quickTargets(apps: apps, cached: result.targets, frontPID: front,
                     includeMinimized: includeMinimized, excludedWindowIDs: result.excludedWindowIDs,
-                    minimizedWindowIDs: result.minimizedWindowIDs, includeAXOnly: true)
+                    minimizedWindowIDs: result.minimizedWindowIDs, includeAXOnly: true, cgFallbackPIDs: result.cgFallbackPIDs)
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -295,6 +418,7 @@ final class WindowSwitcher: ObservableObject {
                 self.cache = result.targets
                 self.excludedWindowIDs = result.excludedWindowIDs
                 self.minimizedWindowIDs = result.minimizedWindowIDs
+                self.cgFallbackPIDs = result.cgFallbackPIDs
                 let detail = result.windowCount > 0
                     ? "已读取 \(result.windowCount) 个可切换窗口"
                     : "当前没有可切换窗口"
@@ -318,9 +442,12 @@ final class WindowSwitcher: ObservableObject {
     }
 
     private func initialTargets() -> [SwitchTarget] {
+        // Keydown stays on the main thread. Reuse Space data from the background
+        // inventory; the live refresh started right after the panel appears corrects it.
         WindowCatalog.quickTargets(apps: NSWorkspace.shared.runningApplications, cached: cache,
             frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier, includeMinimized: showMinimizedWindows,
-            excludedWindowIDs: excludedWindowIDs, minimizedWindowIDs: minimizedWindowIDs)
+            excludedWindowIDs: excludedWindowIDs, minimizedWindowIDs: minimizedWindowIDs, checkSpaces: false,
+            cgFallbackPIDs: trusted ? cgFallbackPIDs : nil)
     }
 
     private func reconcileTargets(_ fresh: [SwitchTarget]) {
@@ -344,7 +471,7 @@ final class WindowSwitcher: ObservableObject {
 
     private func handleShortcut(_ id: UInt32) {
         guard accessPolicy.acceptsShortcut else { return }
-        if id == 1 || id == 2 {
+        if id == 1 {
             globalShortcut.confirmDelivery()
             listenerDetail = globalShortcut.detail
             verificationDeadline = nil
@@ -355,22 +482,20 @@ final class WindowSwitcher: ObservableObject {
                 cancelPendingFocus()
                 targets = initialTargets()
                 ShortcutTrace.write("initial window snapshot: \(targets.count) targets")
-                selection.begin(count: targets.count, reverse: id == 2)
+                // An empty cache means no inventory has finished yet. Nothing can be preferred.
+                let known = Set(cache.map(\.id))
+                selection.begin(count: targets.count,
+                                verified: known.isEmpty ? nil : targets.map { known.contains($0.id) })
                 guard !targets.isEmpty || trusted else { lastSwitchResult = "没有可切换窗口"; return }
                 selected = selection.index
                 active = true
                 releaseGate = ModifierReleaseGate()
                 lastSwitchResult = targets.isEmpty ? "正在查找窗口…" : "正在选择窗口"
-                globalShortcut.enableNavigation()
                 // Poll only while a switch is active. This keeps modifier release
                 // independent of event tap creation and Secure Input restrictions.
                 let timer = Timer(timeInterval: 0.025, repeats: true) { [weak self] _ in
                     guard let self, self.active else { return }
-                    let commandDown = CGEventSource.flagsState(.combinedSessionState).contains(.maskCommand)
-                        || CGEventSource.flagsState(.hidSystemState).contains(.maskCommand)
-                        || CGEventSource.keyState(.hidSystemState, key: 55)
-                        || CGEventSource.keyState(.hidSystemState, key: 54)
-                    if self.releaseGate.observe(commandDown: commandDown) {
+                    if self.releaseGate.observe(commandDown: self.modifiersHeld) {
                         self.finish(commit: true)
                     }
                 }
@@ -387,19 +512,34 @@ final class WindowSwitcher: ObservableObject {
                 self.previewTimer = previewTimer
                 RunLoop.main.add(previewTimer, forMode: .common)
             } else {
-                selection.cycle(count: targets.count, reverse: id == 2)
+                selection.cycle(count: targets.count)
                 selected = selection.index
-            }
-        } else if active {
-            switch id {
-            case 3: finish(commit: false)
-            case 4: finish(commit: true)
-            case 5, 6:
-                selection.cycle(count: targets.count, reverse: id == 5)
-                selected = selection.index
-            default: break
             }
         }
+    }
+
+    // A switch commits when every modifier of the recorded chord is released.
+    // Key state backs the flag reads so a key physically held reads true even if
+    // the flags lag behind (Secure Input, app activation, etc.).
+    private var modifiersHeld: Bool {
+        if ShortcutFormat.isLeftOptionTab(keyCode: shortcutKeyCode, modifiers: shortcutModifiers) {
+            return ShortcutFormat.leftOptionHeld()
+        }
+        let flags = CGEventSource.flagsState(.combinedSessionState)
+            .union(CGEventSource.flagsState(.hidSystemState))
+        if shortcutModifiers & UInt32(cmdKey) != 0,
+           flags.contains(.maskCommand) || CGEventSource.keyState(.hidSystemState, key: 55)
+           || CGEventSource.keyState(.hidSystemState, key: 54) { return true }
+        if shortcutModifiers & UInt32(shiftKey) != 0,
+           flags.contains(.maskShift) || CGEventSource.keyState(.hidSystemState, key: 56)
+           || CGEventSource.keyState(.hidSystemState, key: 60) { return true }
+        if shortcutModifiers & UInt32(optionKey) != 0,
+           flags.contains(.maskAlternate) || CGEventSource.keyState(.hidSystemState, key: 58)
+           || CGEventSource.keyState(.hidSystemState, key: 61) { return true }
+        if shortcutModifiers & UInt32(controlKey) != 0,
+           flags.contains(.maskControl) || CGEventSource.keyState(.hidSystemState, key: 59)
+           || CGEventSource.keyState(.hidSystemState, key: 62) { return true }
+        return false
     }
 
     func choose(_ targetID: String) {
@@ -421,7 +561,6 @@ final class WindowSwitcher: ObservableObject {
         ShortcutTrace.write("overlay finished commit=\(commit)")
         releaseTimer?.invalidate()
         releaseTimer = nil
-        globalShortcut.disableNavigation()
         panel?.orderOut(nil)
         if let target { scheduleFocus(target) }
         targets = []
@@ -546,7 +685,7 @@ struct SwitcherGrid: View {
         .padding(SwitcherPanelLayout.shadowInset)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("窗口切换，共 \(targets.count) 个窗口")
-        .accessibilityHint("按 Tab 切换，松开 Command 确认，按 Esc 取消")
+        .accessibilityHint("重复按下设置的快捷键循环选择，松开修饰键确认")
     }
 
     private var columns: [GridItem] {

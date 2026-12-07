@@ -49,7 +49,7 @@ struct MemoryReading {
     }
 }
 
-struct BatteryReading {
+struct BatteryReading: Equatable {
     let fraction: Double?
     let charging: Bool
     let pluggedIn: Bool
@@ -72,6 +72,42 @@ struct NetworkCounters {
                               upload: Double(outgoing - previous.outgoing) / elapsed)
     }
 }
+
+extension NetworkCounters {
+    // getifaddrs only exposes 32-bit if_data, which wraps every 4 GiB.
+    static func readPhysicalInterfaces() -> [String: NetworkCounters]? {
+        var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
+        var length = 0
+        guard sysctl(&mib, UInt32(mib.count), nil, &length, nil, 0) == 0, length > 0 else { return nil }
+        // The table can grow between the two calls. Leave headroom instead of retrying.
+        length += length / 8
+        var buffer = [UInt8](repeating: 0, count: length)
+        guard sysctl(&mib, UInt32(mib.count), &buffer, &length, nil, 0) == 0 else { return nil }
+
+        var interfaces: [String: NetworkCounters] = [:]
+        buffer.withUnsafeBytes { raw in
+            var offset = 0
+            while offset + MemoryLayout<if_msghdr>.size <= length {
+                let header = raw.loadUnaligned(fromByteOffset: offset, as: if_msghdr.self)
+                let messageLength = Int(header.ifm_msglen)
+                guard messageLength > 0 else { break }
+                defer { offset += messageLength }
+                guard header.ifm_type == UInt8(RTM_IFINFO2),
+                      offset + MemoryLayout<if_msghdr2>.size <= length else { continue }
+                let message = raw.loadUnaligned(fromByteOffset: offset, as: if_msghdr2.self)
+                guard message.ifm_flags & IFF_UP != 0 else { continue }
+                var name = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
+                guard if_indextoname(UInt32(message.ifm_index), &name) != nil else { continue }
+                let interface = String(cString: name)
+                // Physical Wi-Fi/Ethernet interfaces: avoid loopback, tunnels and bridge double counting.
+                guard interface.hasPrefix("en") else { continue }
+                interfaces[interface] = NetworkCounters(incoming: message.ifm_data.ifi_ibytes,
+                                                        outgoing: message.ifm_data.ifi_obytes)
+            }
+        }
+        return interfaces
+    }
+}
 struct NetworkReading {
     let download: Double
     let upload: Double
@@ -91,11 +127,21 @@ final class SystemMonitor: ObservableObject {
     private var previous: CPUTicks?
     private var timer: Timer?
     private let host = mach_host_self()
+    private var batteryDiagnosticsCache: (time: TimeInterval, value: (cycles: Int?, full: Int?, design: Int?))?
+    private static let batteryDiagnosticsLifetime: TimeInterval = 300
+    private var powerSourceObserver: CFRunLoopSource?
 
     init(preferences: Preferences? = nil) {
         interval = preferences?.interval ?? 1
+        battery = readBattery()
         sample()
         startTimer()
+        observePowerSources()
+        // CPU and network are deltas and need two samples; establish the first value
+        // quickly so the menu bar doesn't sit on a dash for a whole interval.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.sample()
+        }
         preferenceSubscription = preferences?.$interval.removeDuplicates().sink { [weak self] value in
             self?.setInterval(value)
         }
@@ -115,15 +161,34 @@ final class SystemMonitor: ObservableObject {
 
     private func startTimer() {
         timer?.invalidate()
-        timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             self?.sample()
         }
-        if let timer { RunLoop.main.add(timer, forMode: .common) }
+        // Let macOS coalesce wakeups; samples use elapsed time, not wall-clock ticks.
+        timer.tolerance = interval * 0.1
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     deinit {
         timer?.invalidate()
+        if let powerSourceObserver { CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSourceObserver, .commonModes) }
         mach_port_deallocate(mach_task_self_, host)
+    }
+
+    private func observePowerSources() {
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        guard let source = IOPSNotificationCreateRunLoopSource({ context in
+            guard let context else { return }
+            Unmanaged<SystemMonitor>.fromOpaque(context).takeUnretainedValue().refreshBattery()
+        }, context)?.takeRetainedValue() else { return }
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        powerSourceObserver = source
+    }
+
+    private func refreshBattery() {
+        let reading = readBattery()
+        if battery != reading { battery = reading }
     }
 
     private func sample() {
@@ -141,7 +206,6 @@ final class SystemMonitor: ObservableObject {
         }
         memory = readMemory()
         if let memory { append(memory.utilization, to: &memoryHistory) }
-        battery = readBattery()
         sampleNetwork()
     }
 
@@ -193,12 +257,23 @@ final class SystemMonitor: ObservableObject {
             let charging = info[kIOPSIsChargingKey] as? Bool ?? false
             let pluggedIn = info[kIOPSPowerSourceStateKey] as? String == kIOPSACPowerValue
             let minutes = info[charging ? kIOPSTimeToFullChargeKey : kIOPSTimeToEmptyKey] as? Int
-            let diagnostics = batteryDiagnostics()
+            let diagnostics = cachedBatteryDiagnostics()
             return BatteryReading(fraction: fraction, charging: charging, pluggedIn: pluggedIn,
                                   minutes: minutes.flatMap { $0 >= 0 ? $0 : nil },
                                   cycleCount: diagnostics.cycles, fullCapacity: diagnostics.full, designCapacity: diagnostics.design)
         }
         return nil
+    }
+
+    // Cycle count and capacities change over hours. Refresh at most every five minutes.
+    private func cachedBatteryDiagnostics() -> (cycles: Int?, full: Int?, design: Int?) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let cache = batteryDiagnosticsCache, now - cache.time < Self.batteryDiagnosticsLifetime {
+            return cache.value
+        }
+        let value = batteryDiagnostics()
+        batteryDiagnosticsCache = (now, value)
+        return value
     }
 
     // Optional hardware details. Missing properties are never treated as zero.
@@ -215,21 +290,8 @@ final class SystemMonitor: ObservableObject {
     }
 
     private func sampleNetwork() {
-        var head: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&head) == 0 else { network = nil; networkPrevious = nil; return }
-        defer { freeifaddrs(head) }
-        var interfaces: [String: NetworkCounters] = [:]
-        var pointer = head
-        while let entry = pointer {
-            defer { pointer = entry.pointee.ifa_next }
-            let item = entry.pointee
-            guard let address = item.ifa_addr, address.pointee.sa_family == UInt8(AF_LINK),
-                  let data = item.ifa_data, item.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
-            let name = String(cString: item.ifa_name)
-            // Physical Wi-Fi/Ethernet interfaces: avoid loopback, tunnels and bridge double counting.
-            guard name.hasPrefix("en") else { continue }
-            let stats = data.assumingMemoryBound(to: if_data.self).pointee
-            interfaces[name] = NetworkCounters(incoming: UInt64(stats.ifi_ibytes), outgoing: UInt64(stats.ifi_obytes))
+        guard let interfaces = NetworkCounters.readPhysicalInterfaces() else {
+            network = nil; networkPrevious = nil; return
         }
         let now = ProcessInfo.processInfo.systemUptime
         defer { networkPrevious = (now, interfaces) }

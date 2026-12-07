@@ -828,6 +828,7 @@ h2 {
 }
 .demo-menubar {
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
   align-items: center;
   gap: 10px;
@@ -1073,6 +1074,15 @@ h2 {
   margin-top: 18px;
   margin-bottom: 0;
   color: #72927b !important;
+}
+.download-intro .source-version-note {
+  font-size: 12px;
+  line-height: 1.7;
+  margin-top: 10px;
+}
+.source-version-note a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .install-guide {
   border-left: 1px solid var(--line);

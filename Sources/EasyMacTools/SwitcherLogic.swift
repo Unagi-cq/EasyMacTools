@@ -3,19 +3,22 @@ import Foundation
 struct SwitcherSelection {
     private(set) var index = 0
     private(set) var revision = 0
-    private var startedInReverse = false
 
-    mutating func begin(count: Int, reverse: Bool) {
+    mutating func begin(count: Int, verified: [Bool]? = nil) {
         invalidate()
-        startedInReverse = reverse
-        index = initialIndex(count: count)
+        index = initialIndex(count: count, verified: verified)
     }
 
     mutating func invalidate() { revision += 1 }
 
-    private func initialIndex(count: Int) -> Int {
+    // Prefer a window the background inventory already vetted. A brand-new window
+    // can be excluded by the live refresh, which would cancel the whole switch.
+    private func initialIndex(count: Int, verified: [Bool]? = nil) -> Int {
         guard count > 1 else { return 0 }
-        return startedInReverse ? count - 1 : 1
+        let fallback = 1
+        guard let verified, verified.count == count else { return fallback }
+        let candidates = 1..<count
+        return candidates.first { verified[$0] } ?? fallback
     }
 
     // Keep windows in their original order as details arrive, then append new
@@ -33,9 +36,9 @@ struct SwitcherSelection {
         return ordered
     }
 
-    mutating func cycle(count: Int, reverse: Bool) {
+    mutating func cycle(count: Int) {
         guard count > 0 else { index = 0; return }
-        index = (index + (reverse ? -1 : 1) + count) % count
+        index = (index + 1) % count
     }
     mutating func select(_ index: Int, count: Int) {
         if (0..<count).contains(index) { self.index = index }
