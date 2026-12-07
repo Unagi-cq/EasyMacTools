@@ -12,7 +12,7 @@ Use GitHub's Security → Report a vulnerability feature if private vulnerabilit
 - Window switching is optional and disabled by default. Accessibility access is used for window enumeration and activation, not for basic monitoring.
 - Optional previews require Screen Recording permission. ScreenCaptureKit reads individual window frames only while the switcher is visible, with no audio. Images stay in memory and are discarded on dismissal, disabling previews, or revoking capture permission. Nothing is saved or uploaded.
 - The shortcut handler registers only its own shortcuts. Local logs record lifecycle information and return codes, not arbitrary keystrokes or window titles.
-- The experimental switcher temporarily releases the native Cmd+Tab shortcut using a private macOS API, with an optional private AX-to-window-ID bridge and a best-effort restoration watchdog. Restoration is not guaranteed if the OS changes or both processes terminate abnormally.
+- Only when explicitly configured to use Cmd+Tab does the experimental switcher temporarily release the native shortcut using a private macOS API, with an optional private AX-to-window-ID bridge and a best-effort restoration watchdog. Restoration is not guaranteed if the OS changes or both processes terminate abnormally.
 - Default builds are ad-hoc signed and not notarized. Do not disable Gatekeeper or other global protections.
 
 If window switching behaves unexpectedly, disable the switcher and restart the app. Report the problem without exposing private information.
