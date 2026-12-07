@@ -50,15 +50,30 @@ func speed(_ bytes: Double?) -> String {
     return String(format: "%.1f KB/s", bytes / 1_000)
 }
 
+// Holds the last rendered menu-bar image. A reference type so body can update it
+// without triggering another SwiftUI update.
+final class MenuImageCache {
+    struct Key: Equatable {
+        let values: MenuLabel.Values
+        let modules: [MonitorModule]
+        let compact: Bool
+        let showIcons: Bool
+        let monospaced: Bool
+    }
+    var key: Key?
+    var image: NSImage?
+}
+
 struct MenuLabel: View {
     @ObservedObject var monitor: SystemMonitor
     @ObservedObject var preferences: Preferences
+    @State private var cache = MenuImageCache()
 
     var modules: [MonitorModule] { preferences.showMenuMetrics ? preferences.menuModules : [] }
     private var design: Font.Design { preferences.monospaced ? .monospaced : .default }
     // Keep the snapshot separate from layout so we can verify that changes
     // in values (including unavailable readings) never change the status-item size.
-    struct Values {
+    struct Values: Equatable {
         let cpu: String
         let usedMemory: String
         let totalMemory: String
@@ -82,7 +97,16 @@ struct MenuLabel: View {
     // can be reduced to its first supported label by that bridge. Render all
     // enabled modules into one intrinsic-sized template image instead.
     @MainActor var body: some View {
-        Image(nsImage: renderedImage() ?? NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: AppInfo.name) ?? NSImage(size: NSSize(width: 18, height: 18)))
+        let snapshot = values
+        let key = MenuImageCache.Key(values: snapshot, modules: modules, compact: preferences.compact,
+                                     showIcons: preferences.showIcons, monospaced: preferences.monospaced)
+        // Samples publish history and detail fields the label never shows. Render
+        // only when a visible string or layout setting actually changed.
+        if cache.key != key {
+            cache.image = renderedImage(values: snapshot)
+            cache.key = key
+        }
+        return Image(nsImage: cache.image ?? NSImage(systemSymbolName: "waveform.path.ecg", accessibilityDescription: AppInfo.name) ?? NSImage(size: NSSize(width: 18, height: 18)))
             .renderingMode(.template)
             .accessibilityLabel(Text(verbatim: ([AppInfo.name] + modules.map(accessibleMetric)).joined(separator: "，")))
     }
