@@ -85,11 +85,7 @@ final class WindowSwitcher: ObservableObject {
         let shortcut = ShortcutFormat.load()
         shortcutKeyCode = shortcut.keyCode
         shortcutModifiers = shortcut.modifiers
-        timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
-            self?.checkPermissions()
-        }
-        timer?.tolerance = 0.5
-        if let timer { RunLoop.main.add(timer, forMode: .common) }
+        setPermissionPolling(enabled)
         let center = NSWorkspace.shared.notificationCenter
         workspaceObservers.append(center.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
@@ -98,8 +94,10 @@ final class WindowSwitcher: ObservableObject {
             if self.enabled && self.listening {
                 _ = self.globalShortcut.reassertNativeReservation()
             }
-            self.checkPermissions()
-            self.scheduleCatalogRefresh()
+            if self.enabled { self.checkPermissions() }
+            // Activation changes window order, which keydown reads live from CG. Only use it
+            // as a cheap chance to notice windows opened inside an app, at most every 5 s.
+            self.scheduleCatalogRefresh(minimumAge: .seconds(5))
         })
         for name in [NSWorkspace.didLaunchApplicationNotification,
                      NSWorkspace.didTerminateApplicationNotification,
@@ -143,11 +141,26 @@ final class WindowSwitcher: ObservableObject {
         globalShortcut.stop()
     }
 
+    // Permission state only matters to a running switcher. Settings re-checks on
+    // appear, page change and app activation, so polling can stop while disabled.
+    private func setPermissionPolling(_ on: Bool) {
+        timer?.invalidate()
+        timer = nil
+        guard on else { return }
+        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+            self?.checkPermissions()
+        }
+        timer.tolerance = 0.5
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
     func setEnabled(_ value: Bool) {
         guard enabled != value else { return }
         enabled = value
         UserDefaults.standard.set(value, forKey: "switcherEnabled")
-        if value { retryShortcut(); refreshCatalog() }
+        setPermissionPolling(value)
+        if value { checkPermissions(); retryShortcut(); refreshCatalog() }
         else { uninstallShortcut(reason: "user disabled switcher"); listenerDetail = "已关闭" }
     }
 
@@ -413,9 +426,11 @@ final class WindowSwitcher: ObservableObject {
         windowInventoryDetail = "正在读取窗口"
     }
 
-    // Coalesce bursts of workspace notifications into one inventory scan.
-    private func scheduleCatalogRefresh(after delay: TimeInterval = 0.5) {
+    // Coalesce bursts of workspace notifications into one inventory scan. A caller
+    // can skip the scan when the cache is younger than minimumAge.
+    private func scheduleCatalogRefresh(after delay: TimeInterval = 0.5, minimumAge: Duration? = nil) {
         guard enabled else { return }
+        if let minimumAge, let last = lastCatalogRefresh, ContinuousClock.now - last < minimumAge { return }
         scheduledRefresh?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.scheduledRefresh = nil
