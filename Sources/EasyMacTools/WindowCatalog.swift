@@ -190,9 +190,9 @@ enum WindowCatalog {
     private static func regularApps(_ apps: [NSRunningApplication]) -> [NSRunningApplication] {
         apps.filter { $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
     }
-    private static func target(_ record: WindowRecord, app: NSRunningApplication, cached: SwitchTarget? = nil, number: Int) -> SwitchTarget {
+    private static func target(_ record: WindowRecord, app: NSRunningApplication, cached: SwitchTarget? = nil) -> SwitchTarget {
         SwitchTarget(id: record.identity, app: app,
-            title: !record.title.isEmpty ? record.title : (cached?.title ?? "\(app.localizedName ?? "应用") · 窗口 \(number)"),
+            title: !record.title.isEmpty ? record.title : (cached?.title ?? "\(app.localizedName ?? "应用") · 窗口"),
             window: cached?.window, minimized: !record.onScreen && (cached?.minimized ?? false),
             bounds: record.bounds, windowID: record.id, hasWindowServerRecord: true,
             otherSpace: record.onScreen ? false : (record.otherSpace ?? cached?.otherSpace))
@@ -233,7 +233,7 @@ enum WindowCatalog {
                     && (record.onScreen || record.otherSpace == true || wasMinimized || app.isHidden)
                 guard confirmedAX || record.allowsUnmatched(axEnumerationComplete: axComplete),
                       addedIDs.insert(record.identity).inserted else { continue }
-                let item = target(record, app: app, cached: previous, number: addedIDs.count)
+                let item = target(record, app: app, cached: previous)
                 result.append((item, record.rank + (record.onScreen ? 0 : 10000)))
             }
             if includeAXOnly {
@@ -325,7 +325,7 @@ enum WindowCatalog {
                 // surfaces. The authoritative merge below will not duplicate it.
                 if let id { guard used.insert(id).inserted else { continue } }
                 let target = SwitchTarget(id: id.map { "\(pid):window:\($0)" } ?? "\(pid):ax:\(CFHash(window))", app: app,
-                    title: title.isEmpty ? "\(app.localizedName ?? "应用") · 窗口 \(index + 1)" : title,
+                    title: title.isEmpty ? "\(app.localizedName ?? "应用") · 窗口" : title,
                     window: window, minimized: minimized, bounds: rect ?? record?.bounds,
                     windowID: id, hasWindowServerRecord: record != nil,
                     otherSpace: record.flatMap { $0.onScreen ? false : $0.otherSpace })
@@ -337,9 +337,9 @@ enum WindowCatalog {
             // Cross-Space records can be absent from AXWindows, so retain them
             // only when their membership is independently confirmed.
             if !axComplete { cgFallbackPIDs.insert(pid) }
-            for (index, record) in candidates.enumerated() where !used.contains(record.id) {
+            for record in candidates where !used.contains(record.id) {
                 guard record.allowsUnmatched(axEnumerationComplete: axComplete) else { continue }
-                result.append((target(record, app: app, number: index + 1), record.rank + (record.onScreen ? 0 : 10000)))
+                result.append((target(record, app: app), record.rank + (record.onScreen ? 0 : 10000)))
             }
         }
         let targets = result.sorted { $0.1 < $1.1 }.map(\.0)
@@ -357,6 +357,28 @@ enum WindowCatalog {
         let windows = status == .success ? value as? [AXUIElement] ?? [] : []
         let focused: AXUIElement? = readFocused && !windows.isEmpty ? attribute(element, kAXFocusedWindowAttribute) : nil
         return (windows, focused, status)
+    }
+
+    // Read only the foreground application's actual focused window, without
+    // enumerating every application's AXWindows. Called off the main thread.
+    static func focusedWindowIdentity(pid: pid_t) -> String? {
+        _ = messagingTimeout
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.2)
+        guard let window: AXUIElement = attribute(app, kAXFocusedWindowAttribute) else { return nil }
+        let role: String? = attribute(window, kAXRoleAttribute)
+        guard role == kAXWindowRole else { return nil }
+        let subrole: String? = attribute(window, kAXSubroleAttribute)
+        guard subrole == nil || subrole == kAXStandardWindowSubrole else { return nil }
+        if let id = identifier(window) { return "\(pid):window:\(id)" }
+        // Match the catalog's identity when the optional AX-to-CG bridge is
+        // unavailable. Do not guess between overlapping identical windows.
+        let title: String = attribute(window, kAXTitleAttribute) ?? ""
+        let candidates = records(appPIDs: [pid], checkSpaces: false).filter(\.isNormalCandidate)
+        if let match = WindowMatching.match(id: nil, title: title, bounds: bounds(window), records: candidates, used: []) {
+            return match.identity
+        }
+        return "\(pid):ax:\(CFHash(window))"
     }
 
     static func focus(_ target: SwitchTarget, shouldContinue: () -> Bool = { true }) -> WindowFocusResult {

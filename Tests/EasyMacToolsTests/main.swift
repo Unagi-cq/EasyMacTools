@@ -71,6 +71,37 @@ precondition(verifiedSelection.index == 1)
 verifiedSelection.begin(count: 3)
 precondition(verifiedSelection.index == 1)
 
+// Across displays, CG stacking order can be very different from focus history.
+// Two windows from the same process are still independently promoted, but use
+// one shared MRU list rather than each display's local ordering.
+var recency = WindowRecency()
+let browserA = "42:window:101"
+let browserB = "42:window:102"
+let editor = "55:window:201"
+let terminal = "56:window:301"
+let candidates = [browserA, browserB, editor, terminal]
+precondition(recency.order(candidates, current: browserA) == candidates)
+recency.recordFocus(browserA)
+recency.recordFocus(editor)
+recency.recordFocus(browserB)
+precondition(recency.order(candidates, current: browserB) == [browserB, editor, browserA, terminal])
+// Switching monitor or refreshing CG rank alone must not reshuffle the order.
+precondition(recency.order([terminal, browserA, browserB, editor], current: browserB) == [browserB, editor, browserA, terminal])
+recency.recordFocus(editor)
+precondition(recency.order(candidates, current: editor) == [editor, browserB, browserA, terminal])
+precondition(recency.order([browserB, terminal], current: nil) == [browserB, terminal])
+precondition(recency.order(candidates, current: browserA) == [browserA, editor, browserB, terminal])
+precondition(Set(recency.focusedIDs).count == recency.focusedIDs.count)
+var noCurrent = SwitcherSelection()
+noCurrent.begin(count: 4, skippingCurrent: false)
+precondition(noCurrent.index == 0)
+noCurrent.cycle(count: 4)
+precondition(noCurrent.index == 1)
+noCurrent.begin(count: 0, skippingCurrent: false)
+precondition(noCurrent.reconcile(previous: [], fresh: [browserA, editor], skippingCurrent: true) == [browserA, editor])
+precondition(noCurrent.index == 1)
+print("PASS: global window MRU is independent of display stacking order; no eligible current window selects the first item")
+
 let shortcutDomain = "com.unagi.easymactools.shortcut-test.\(UUID().uuidString)"
 let shortcutDefaults = UserDefaults(suiteName: shortcutDomain)!
 let defaultChord = ShortcutFormat.load(defaults: shortcutDefaults)

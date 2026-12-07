@@ -1,14 +1,40 @@
 import Foundation
 
+// Global, window-level MRU. WindowServer's stacking order is only an initial
+// fallback; it can differ from keyboard focus order across displays and Spaces.
+struct WindowRecency {
+    private(set) var focusedIDs: [String] = []
+    private var previousOrder: [String] = []
+    private static let historyLimit = 512
+
+    mutating func recordFocus(_ id: String) {
+        focusedIDs.removeAll { $0 == id }
+        focusedIDs.insert(id, at: 0)
+        if focusedIDs.count > Self.historyLimit { focusedIDs.removeLast() }
+    }
+
+    mutating func order(_ candidates: [String], current: String?) -> [String] {
+        let available = Set(candidates)
+        var seen: Set<String> = []
+        // Keep previously displayed but never focused windows stable as well.
+        let ordered = ((current.map { [$0] } ?? []) + focusedIDs + previousOrder + candidates)
+            .filter { available.contains($0) && seen.insert($0).inserted }
+        previousOrder = Array(ordered.prefix(Self.historyLimit))
+        return ordered
+    }
+}
+
 struct SwitcherSelection {
     private(set) var index = 0
     private(set) var revision = 0
     // False while the index is still the automatic first pick.
     private(set) var userMoved = false
+    private var skippingCurrent = true
 
-    mutating func begin(count: Int, verified: [Bool]? = nil) {
+    mutating func begin(count: Int, verified: [Bool]? = nil, skippingCurrent: Bool = true) {
         invalidate()
         userMoved = false
+        self.skippingCurrent = skippingCurrent
         index = initialIndex(count: count, verified: verified)
     }
 
@@ -17,16 +43,17 @@ struct SwitcherSelection {
     // Prefer a window the background inventory already vetted. A brand-new window
     // can be excluded by the live refresh, which would cancel the whole switch.
     private func initialIndex(count: Int, verified: [Bool]? = nil) -> Int {
-        guard count > 1 else { return 0 }
-        let fallback = 1
+        let fallback = skippingCurrent ? 1 : 0
+        guard count > fallback else { return 0 }
         guard let verified, verified.count == count else { return fallback }
-        let candidates = 1..<count
+        let candidates = fallback..<count
         return candidates.first { verified[$0] } ?? fallback
     }
 
     // Keep windows in their original order as details arrive, then append new
     // windows. Cancel if the chosen window is gone to avoid committing a neighbor.
-    mutating func reconcile(previous: [String], fresh: [String]) -> [String]? {
+    mutating func reconcile(previous: [String], fresh: [String], skippingCurrent: Bool? = nil) -> [String]? {
+        if let skippingCurrent { self.skippingCurrent = skippingCurrent }
         let previousIDs = Set(previous)
         let freshIDs = Set(fresh)
         let ordered = previous.filter(freshIDs.contains) + fresh.filter { !previousIDs.contains($0) }

@@ -16,11 +16,11 @@
 | 网络 | Wi-Fi / Ethernet 接口实时上传和下载速率，64 位流量计数 |
 | 菜单栏 | CPU、内存、电池、网络可同时显示。固定宽度的数值区域保持布局稳定，自定义顺序、图标、字体和显示密度 |
 | 偏好设置 | 登录启动、刷新间隔（1/2/3/5/10 秒）、独立面板组件配置 |
-| 窗口切换 | 左 Alt+Tab 循环切换、可自定义快捷键、独立多窗口、画面预览与最小化窗口恢复 |
+| 窗口切换 | 左 Alt+Tab 按最近使用顺序循环，支持跨屏切换、编号卡片、画面预览与最小化窗口恢复 |
 
 默认仅监控资源。窗口切换功能默认关闭，不使用云服务，不上传监控数据。
 
-> v0.4.0 将默认窗口快捷键改为左 Alt（Option）+ Tab。已有自定义组合键会保留。详见 [v0.4.0 发布说明](https://github.com/Unagi-cq/EasyMacTools/releases/tag/v0.4.0)。
+> v0.4.1 增加最近使用排序和卡片编号，并改善自定义快捷键录制。详见 [v0.4.1 发布说明](https://github.com/Unagi-cq/EasyMacTools/releases/tag/v0.4.1)。
 
 ## 🚀 快速开始
 
@@ -60,9 +60,11 @@ open dist/EasyMacTools.app
 | 左 Alt（Option）+ Tab | 循环选择下一个窗口 |
 | 松开左 Alt | 确认切换 |
 
+卡片右上角显示切换顺序。来自不同应用和屏幕的窗口按最近聚焦顺序一起排列。按住 Alt 循环时，列表中仍可用的窗口保持相对顺序。
+
 切换时，EasyMacTools 会按所选窗口的 ID 请求激活，避免同一应用在其他屏幕上的窗口被一起带到前台。缺少辅助功能权限或目标已关闭时，切换会结束，并在「高级诊断」中显示结果。
 
-在设置的「切换快捷键」一栏可以看到实际组合键，点击「自定义」录制或「恢复默认」还原。旧默认 Command+Tab 会迁移至左 Alt+Tab，其他已保存组合键保留。默认不占用 macOS 原生 Command+Tab。
+在「切换快捷键」中点击「自定义」录制，或点击「恢复默认」还原。键帽随当前键盘布局显示，系统保留或已被占用的组合会提示换一个。离开设置、按 Esc 或 15 秒未完成录制时，会恢复原快捷键。如果 macOS 拒绝仅使用 Option 作为修饰键的组合，可以试用 Ctrl+Option+Tab。旧默认 Command+Tab 会迁移至左 Alt+Tab，其他已保存组合键保留。
 
 窗口列表优先采用辅助功能已确认的窗口，并保留可确认归属的其他桌面窗口。同一应用的多个真实窗口独立列出。辅助功能无法读取时，可见的 WindowServer 窗口仍可用于列表，精确切换需要辅助功能授权。跨桌面识别使用 SkyLight，兼容性可能随 macOS 更新变化。选择 Command+Tab 作为自定义组合键时，EasyMacTools 会接管原生快捷键，并在关闭时尝试恢复。
 
@@ -98,6 +100,7 @@ EasyMacTools/
 │   ├── GlobalShortcut.swift    # 快捷键与恢复保护
 │   ├── ShortcutFormat.swift    # 快捷键格式、键帽和默认设置
 │   ├── WindowSwitcher.swift    # 窗口切换状态及 UI
+│   ├── FocusedWindowTracker.swift # 跟踪已聚焦窗口
 │   ├── WindowCatalog.swift     # 窗口枚举与激活
 │   ├── WindowIdentity.swift    # 独立窗口 ID 与匹配
 │   ├── WindowPreview.swift     # 按需画面预览
@@ -114,12 +117,12 @@ GitHub Actions 配置为在 Apple Silicon 与 Intel macOS runner 上编译并运
 ## 📦 官网与自动发布
 
 - 官网源码在 `docs/`。推送该目录的变更到 `main` 后，`Deploy product website` 工作流自动部署到 [GitHub Pages](https://unagi-cq.github.io/EasyMacTools/)。
-- 发布时更新 `Info.plist` 的版本号和构建号，把 `CHANGELOG.md` 中完成的 Unreleased 条目移到对应版本下。提交后推送与版本号匹配的标签，例如 `v0.4.1`。
+- 发布时更新 `Info.plist` 的版本号和构建号，把 `CHANGELOG.md` 中完成的 Unreleased 条目移到对应版本下。提交后推送与版本号匹配的标签，例如 `v0.4.2`。
 
 ```bash
 git push origin main
-git tag -a v0.4.1 -m "EasyMacTools v0.4.1"
-git push origin v0.4.1
+git tag -a v0.4.2 -m "EasyMacTools v0.4.2"
+git push origin v0.4.2
 ```
 
 `Build and publish Release` 将在 Apple Silicon 和 Intel runner 上运行测试、构建并校验 App，再生成两个架构的 DMG、ZIP 和统一 `SHA256SUMS.txt`。全部构建成功才公开 Release；版本标签不匹配或已公开的版本会被拒绝，避免覆盖已发布资产。也可在 Actions 中手动运行，填写已有版本标签；所有构建固定到该标签对应的提交，重试时无需移动标签。

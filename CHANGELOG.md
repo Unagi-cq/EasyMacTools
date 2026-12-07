@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## v0.4.1 — 最近使用顺序与快捷键改进
+
+- 窗口按跨应用、跨屏幕的最近使用顺序排列，卡片右上角显示编号。按住 Alt 循环期间，仍在列表中的窗口保持相对顺序。
+- 如果自动预选的窗口消失，切换器会重新选择可用窗口。手动选中的窗口消失时，取消本次切换，避免跳到相邻窗口。
+- 自定义快捷键时提示系统保留或已占用的组合。离开设置或 15 秒未完成录制时恢复原快捷键；键帽随当前键盘布局显示。
+- 当系统拒绝仅使用 Option 作为修饰键的全局快捷键时，设置会提示改用 Ctrl+Option+Tab 等组合。接管原生 Cmd+Tab 前先确认恢复进程已就绪。
+- 读数和布局未变化时复用菜单栏图像，窗口切换器关闭后停止定时检查权限，并减少应用切换触发的后台窗口扫描。
+
+**English highlights**
+
+- Numbered window cards follow a single recent-focus order across apps and displays. Remaining cards keep their relative order while you cycle.
+- Shortcut recording explains reserved or unavailable combinations, follows the active keyboard layout, and restores the previous shortcut on timeout or dismissal.
+- The menu bar reuses its image when displayed values and layout are unchanged, and the switcher does less work in the background.
+
 ## v0.4.0 — 左 Alt+Tab、精确切窗与稳定菜单栏
 
 - 修复多屏幕独立窗口切换：按选中的窗口 ID 激活，避免先激活整个应用导致 Chrome 等应用的其他窗口同时前置；无法定位目标时不再回退到整个应用。

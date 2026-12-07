@@ -930,8 +930,25 @@ h2 {
 }
 .window-titlebar {
   display: flex;
+  align-items: center;
   gap: 3px;
   margin-bottom: 7px;
+}
+.window-order {
+  margin-left: auto;
+  min-width: 1.5em;
+  padding: 0 0.3em;
+  border-radius: 999px;
+  background: #294c37;
+  color: #d0e8d6;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.window-card.selected .window-order {
+  background: var(--mint);
+  color: #102519;
 }
 .window-titlebar i {
   width: 4px;

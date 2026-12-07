@@ -421,18 +421,22 @@
                     class="window-card selected"
                     type="button"
                     aria-pressed="true"
-                    aria-label="选择设计文稿示例窗口"
+                    aria-label="选择第 1 项，设计文稿"
                   >
-                    <span class="window-titlebar"><i></i><i></i><i></i></span
+                    <span class="window-titlebar" aria-hidden="true">
+                      <i></i><i></i><i></i><span class="window-order">1</span>
+                    </span
                     ><span class="window-art art-design"><span></span></span
                     ><strong>设计文稿</strong><small>窗口示例</small></button
                   ><button
                     class="window-card"
                     type="button"
                     aria-pressed="false"
-                    aria-label="选择项目代码示例窗口"
+                    aria-label="选择第 2 项，项目代码"
                   >
-                    <span class="window-titlebar"><i></i><i></i><i></i></span
+                    <span class="window-titlebar" aria-hidden="true">
+                      <i></i><i></i><i></i><span class="window-order">2</span>
+                    </span
                     ><span class="window-art art-code"
                       ><i></i><i></i><i></i><i></i></span
                     ><strong>项目代码</strong><small>窗口示例</small>
@@ -442,10 +446,9 @@
               </div>
               <div class="panel-copy">
                 <span class="mini-label">窗口切换 · 实验性功能</span>
-                <h3>在窗口之间，找到节奏。</h3>
+                <h3>先切回刚用过的窗口</h3>
                 <p>
-                  按住 <kbd>左 Alt</kbd> 连续按 <kbd>Tab</kbd> 循环选择窗口，松开 Alt
-                  即可切换。选择一个窗口后，EasyMacTools 会按该窗口请求聚焦，避免把同一应用在其他屏幕上的窗口一起带到前台。
+                  不同应用和屏幕上的窗口按最近使用顺序一起排列。按住 <kbd>左 Alt</kbd> 连续按 <kbd>Tab</kbd> 按编号循环，松开 Alt 即可切到选中的窗口。
                 </p>
                 <p class="detail-note">
                   在「偏好设置 → 窗口切换」中开启，自定义快捷键并查看权限。精确聚焦需要辅助功能权限，卡片预览需要屏幕录制权限。
@@ -625,9 +628,9 @@ open dist/EasyMacTools.app</code></pre>
             </p>
           </details>
           <details>
-            <summary>升级后，为什么默认快捷键变成了左 Alt + Tab？</summary>
+            <summary>怎么修改快捷键？</summary>
             <p>
-              从 v0.4.0 起，按住左 Alt（Option）并重复按 Tab 选择窗口，松开左 Alt 即可确认。旧默认 Command+Tab 会迁移至左 Alt+Tab，其他已保存的自定义组合键会保留。可在「偏好设置 → 窗口切换 → 切换快捷键」录制组合键或恢复默认。
+              在「偏好设置 → 窗口切换 → 切换快捷键」中录制组合键或恢复默认。如果组合被系统保留或已被占用，设置会提示更换。如果 macOS 拒绝只用 Option 作为修饰键，可试用 Ctrl+Option+Tab。
             </p>
           </details>
           <details>

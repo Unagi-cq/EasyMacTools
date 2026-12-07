@@ -12,11 +12,11 @@
 - Real-time upload and download rates on physical network interfaces using 64-bit byte counters.
 - Display CPU, memory, battery and network together in the menu bar. Fixed-width readings keep the layout stable when values or units change. Configure modules, order, icons, fonts and refresh intervals.
 - Login item integration and a standalone preferences window.
-- Optional customizable window-level Left Alt+Tab switcher, with targeted window activation.
+- Optional Left Alt+Tab window switcher with numbered cards, a shared recent-focus order across displays, and customizable shortcuts.
 
 Built with Swift, SwiftUI and AppKit, without third-party runtime dependencies. Monitoring and preferences stay on your Mac. Window switching is disabled by default.
 
-> v0.4.0 changes the default window shortcut to Left Alt (Option)+Tab and keeps saved custom shortcuts. See the [release notes](https://github.com/Unagi-cq/EasyMacTools/releases/tag/v0.4.0).
+> v0.4.1 adds recent-focus ordering and numbered cards, and improves shortcut recording. See the [release notes](https://github.com/Unagi-cq/EasyMacTools/releases/tag/v0.4.1).
 
 ## Getting started
 
@@ -43,7 +43,9 @@ An ad-hoc signed rebuild can require fresh permission grants. If macOS Settings 
 
 - Hold Left Alt (Option) and press Tab repeatedly to cycle through windows.
 - Release Left Alt to confirm.
-- The shortcut is displayed as individual keycaps. Record a custom chord or reset to the default in Preferences. The old default Command+Tab migrates to Left Alt+Tab; other saved custom chords are preserved. The default leaves the native Command+Tab switcher untouched.
+- Card numbers show the order in which Tab selects windows. Windows share one recent-focus order across apps and displays. Remaining windows keep their relative order while you cycle.
+
+Record a custom shortcut or reset to the default in Preferences. Key labels follow the active keyboard layout. The recorder flags reserved or occupied combinations and restores your previous shortcut if you press Escape, leave Settings, or wait 15 seconds. If macOS rejects an Option-only combination, try Control+Option+Tab. Upgrades migrate the old Command+Tab default and preserve other saved combinations.
 
 The switcher requests activation by window ID so a selection targets one window, including on another display or Space. If Accessibility access is missing or the target has closed, the switch ends and Advanced Diagnostics shows the result.
 

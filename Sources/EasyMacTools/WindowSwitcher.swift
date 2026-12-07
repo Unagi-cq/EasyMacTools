@@ -46,6 +46,8 @@ final class WindowSwitcher: ObservableObject {
     }
 
     private var selection = SwitcherSelection()
+    private var windowRecency = WindowRecency()
+    private let focusTracker = FocusedWindowTracker()
     private var cache: [SwitchTarget] = []
     private var excludedWindowIDs: Set<CGWindowID> = []
     private var minimizedWindowIDs: Set<CGWindowID> = []
@@ -85,6 +87,7 @@ final class WindowSwitcher: ObservableObject {
         let shortcut = ShortcutFormat.load()
         shortcutKeyCode = shortcut.keyCode
         shortcutModifiers = shortcut.modifiers
+        focusTracker.onFocus = { [weak self] id in self?.windowRecency.recordFocus(id) }
         setPermissionPolling(enabled)
         let center = NSWorkspace.shared.notificationCenter
         workspaceObservers.append(center.addObserver(
@@ -95,8 +98,9 @@ final class WindowSwitcher: ObservableObject {
                 _ = self.globalShortcut.reassertNativeReservation()
             }
             if self.enabled { self.checkPermissions() }
-            // Activation changes window order, which keydown reads live from CG. Only use it
-            // as a cheap chance to notice windows opened inside an app, at most every 5 s.
+            self.updateFocusTracking()
+            // Use activation as a cheap chance to notice windows opened inside
+            // an app, at most every 5 s. Focus history does not need a full scan.
             self.scheduleCatalogRefresh(minimumAge: .seconds(5))
         })
         for name in [NSWorkspace.didLaunchApplicationNotification,
@@ -104,6 +108,7 @@ final class WindowSwitcher: ObservableObject {
                      NSWorkspace.didUnhideApplicationNotification,
                      NSWorkspace.activeSpaceDidChangeNotification] {
             workspaceObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.updateFocusTracking()
                 self?.scheduleCatalogRefresh()
             })
         }
@@ -121,11 +126,12 @@ final class WindowSwitcher: ObservableObject {
             self?.uninstallShortcut(reason: "app terminating")
             ShortcutTrace.flush()
         }
-        if enabled { retryShortcut(); refreshCatalog() }
+        if enabled { updateFocusTracking(); retryShortcut(); refreshCatalog() }
         else { listenerDetail = "已关闭" }
     }
 
     deinit {
+        focusTracker.stop()
         timer?.invalidate()
         scheduledRefresh?.cancel()
         staleCatalogTimer?.invalidate()
@@ -160,8 +166,13 @@ final class WindowSwitcher: ObservableObject {
         enabled = value
         UserDefaults.standard.set(value, forKey: "switcherEnabled")
         setPermissionPolling(value)
-        if value { checkPermissions(); retryShortcut(); refreshCatalog() }
-        else { uninstallShortcut(reason: "user disabled switcher"); listenerDetail = "已关闭" }
+        if value { checkPermissions(); updateFocusTracking(); retryShortcut(); refreshCatalog() }
+        else {
+            focusTracker.stop()
+            windowRecency = WindowRecency()
+            uninstallShortcut(reason: "user disabled switcher")
+            listenerDetail = "已关闭"
+        }
     }
 
     func setPreviewsEnabled(_ value: Bool) {
@@ -312,6 +323,7 @@ final class WindowSwitcher: ObservableObject {
         let screenRecordingChanged = screenRecording != screenAllowed
         if accessibilityChanged {
             trusted = axAvailable
+            updateFocusTracking()
             ShortcutTrace.write("AX process trust changed: \(axAvailable); Carbon remains \(listening ? "registered" : "unregistered")")
         }
         if screenRecordingChanged {
@@ -494,18 +506,43 @@ final class WindowSwitcher: ObservableObject {
         }
     }
 
-    private func initialTargets() -> [SwitchTarget] {
+    private func updateFocusTracking() {
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        focusTracker.follow(enabled && trusted && front != ProcessInfo.processInfo.processIdentifier ? front : nil)
+    }
+
+    private func orderedTargets(_ snapshot: [SwitchTarget], frontPID: pid_t?) -> (targets: [SwitchTarget], current: String?) {
+        let focused = focusTracker.identity(for: frontPID)
+        // When AX has not answered yet, use CG's first foreground-app window
+        // as a temporary anchor, but do not record it as a verified focus event.
+        let candidate = focused ?? snapshot.first(where: { $0.app.processIdentifier == frontPID })?.id
+        let current = candidate.flatMap { id in snapshot.contains(where: { $0.id == id }) ? id : nil }
+        let byID = Dictionary(snapshot.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let order = windowRecency.order(snapshot.map(\.id), current: current)
+        return (order.compactMap { byID[$0] }, current)
+    }
+
+    private func initialTargets() -> (targets: [SwitchTarget], current: String?) {
         // Keydown stays on the main thread. Reuse Space data from the background
         // inventory; the live refresh started right after the panel appears corrects it.
-        WindowCatalog.quickTargets(apps: NSWorkspace.shared.runningApplications, cached: cache,
-            frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier, includeMinimized: showMinimizedWindows,
+        let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        updateFocusTracking()
+        let snapshot = WindowCatalog.quickTargets(apps: NSWorkspace.shared.runningApplications, cached: cache,
+            frontPID: frontPID, includeMinimized: showMinimizedWindows,
             excludedWindowIDs: excludedWindowIDs, minimizedWindowIDs: minimizedWindowIDs, checkSpaces: false,
             cgFallbackPIDs: trusted ? cgFallbackPIDs : nil)
+        return orderedTargets(snapshot, frontPID: frontPID)
     }
 
     private func reconcileTargets(_ fresh: [SwitchTarget]) {
-        let byID = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        guard let order = selection.reconcile(previous: targets.map(\.id), fresh: fresh.map(\.id)) else {
+        // If the initial list was empty, use the same MRU ordering when the
+        // first authoritative inventory arrives. Otherwise freeze the order
+        // and selection until Alt is released, even if focus events arrive.
+        let first = targets.isEmpty ? orderedTargets(fresh, frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier) : nil
+        let incoming = first?.targets ?? fresh
+        let byID = Dictionary(incoming.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        guard let order = selection.reconcile(previous: targets.map(\.id), fresh: incoming.map(\.id),
+                                               skippingCurrent: first.map { $0.current != nil }) else {
             finish(commit: false)
             lastSwitchResult = "选中的窗口已不可用，已取消切换"
             return
@@ -533,12 +570,14 @@ final class WindowSwitcher: ObservableObject {
             ShortcutTrace.write("accepted hotkey #\(shortcutCount); AX trusted=\(trusted)")
             if !active {
                 cancelPendingFocus()
-                targets = initialTargets()
+                let initial = initialTargets()
+                targets = initial.targets
                 ShortcutTrace.write("initial window snapshot: \(targets.count) targets")
                 // An empty cache means no inventory has finished yet. Nothing can be preferred.
-                let known = Set(cache.map(\.id))
+                let known = Set(cache.map(\.id)).union(windowRecency.focusedIDs)
                 selection.begin(count: targets.count,
-                                verified: known.isEmpty ? nil : targets.map { known.contains($0.id) })
+                                verified: known.isEmpty ? nil : targets.map { known.contains($0.id) },
+                                skippingCurrent: initial.current != nil)
                 guard !targets.isEmpty || trusted else { lastSwitchResult = "没有可切换窗口"; return }
                 selected = selection.index
                 active = true
@@ -635,6 +674,9 @@ final class WindowSwitcher: ObservableObject {
                 self.pendingFocus = nil
                 ShortcutTrace.write("focus result: \(result.trace)")
                 self.lastSwitchResult = result.message
+                // Refresh the actual focused window even for applications
+                // that do not implement the AX focus-change notification.
+                self.updateFocusTracking()
                 _ = self.globalShortcut.reassertNativeReservation()
                 _ = self.maintainShortcut()
             }
@@ -718,8 +760,8 @@ struct SwitcherGrid: View {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: false) {
                         LazyVGrid(columns: columns, alignment: .leading, spacing: SwitcherPanelLayout.cardSpacing) {
-                            ForEach(targets) { target in
-                                card(target, selected: target.id == selectedID)
+                            ForEach(Array(targets.enumerated()), id: \.element.id) { index, target in
+                                card(target, number: index + 1, selected: target.id == selectedID)
                             }
                         }
                         .padding(SwitcherPanelLayout.gridPadding)
@@ -750,7 +792,7 @@ struct SwitcherGrid: View {
         proxy.scrollTo(selectedID)
     }
 
-    private func card(_ target: SwitchTarget, selected: Bool) -> some View {
+    private func card(_ target: SwitchTarget, number: Int, selected: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: 14)
         let status = status(for: target)
         return Button { choose(target.id) } label: {
@@ -760,7 +802,9 @@ struct SwitcherGrid: View {
                     Text(target.title)
                         .font(.system(size: min(22, max(13, layout.cardWidth / 19 + 4)), weight: .semibold))
                         .lineLimit(1)
+                        .truncationMode(.tail)
                     Spacer(minLength: 0)
+                    numberBadge(number, selected: selected)
                 }
                 .frame(height: SwitcherPanelLayout.titleHeight)
                 if layout.showsPreviews {
@@ -782,8 +826,20 @@ struct SwitcherGrid: View {
         .buttonStyle(.plain)
         .id(target.id)
         .help(target.title)
-        .accessibilityLabel(status.map { "\(target.appName)，\(target.title)，\($0.title)" } ?? "\(target.appName)，\(target.title)")
+        .accessibilityLabel(status.map { "窗口 \(number)，\(target.appName)，\(target.title)，\($0.title)" } ?? "窗口 \(number)，\(target.appName)，\(target.title)")
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func numberBadge(_ number: Int, selected: Bool) -> some View {
+        let tint = Color(nsColor: .systemBlue)
+        return Text("\(number)")
+            .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+            .foregroundStyle(selected ? tint : Color.secondary)
+            .padding(.horizontal, 5)
+            .frame(minWidth: 20, minHeight: 20)
+            .background(selected ? tint.opacity(colorScheme == .dark ? 0.22 : 0.13) : Color.primary.opacity(0.07), in: Capsule())
+            .fixedSize()
+            .accessibilityHidden(true)
     }
 
     private func preview(_ target: SwitchTarget, status: Badge?) -> some View {
