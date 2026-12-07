@@ -2,9 +2,37 @@ import Foundation
 
 struct SwitcherSelection {
     private(set) var index = 0
+    private(set) var revision = 0
+    private var startedInReverse = false
+
     mutating func begin(count: Int, reverse: Bool) {
-        index = count > 1 ? (reverse ? count - 1 : 1) : 0
+        invalidate()
+        startedInReverse = reverse
+        index = initialIndex(count: count)
     }
+
+    mutating func invalidate() { revision += 1 }
+
+    private func initialIndex(count: Int) -> Int {
+        guard count > 1 else { return 0 }
+        return startedInReverse ? count - 1 : 1
+    }
+
+    // Keep windows in their original order as details arrive, then append new
+    // windows. Cancel if the chosen window is gone to avoid committing a neighbor.
+    mutating func reconcile(previous: [String], fresh: [String]) -> [String]? {
+        let previousIDs = Set(previous)
+        let freshIDs = Set(fresh)
+        let ordered = previous.filter(freshIDs.contains) + fresh.filter { !previousIDs.contains($0) }
+        guard previous.indices.contains(index) else {
+            index = initialIndex(count: ordered.count)
+            return ordered
+        }
+        guard let selectedIndex = ordered.firstIndex(of: previous[index]) else { return nil }
+        index = selectedIndex
+        return ordered
+    }
+
     mutating func cycle(count: Int, reverse: Bool) {
         guard count > 0 else { index = 0; return }
         index = (index + (reverse ? -1 : 1) + count) % count

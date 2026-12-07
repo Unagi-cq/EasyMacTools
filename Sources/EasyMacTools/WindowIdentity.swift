@@ -9,6 +9,7 @@ struct WindowRecord {
     let onScreen: Bool
     let rank: Int
     var hasSpace = false
+    private(set) var otherSpace: Bool? = nil
     var identity: String { "\(pid):window:\(id)" }
     // An untitled off-screen window needs stronger evidence because the
     // WindowServer list also contains backing surfaces and toolbars.
@@ -19,6 +20,15 @@ struct WindowRecord {
         bounds.width >= 120 && bounds.height >= 80
             && (onScreen || !title.isEmpty || (needsSpaceLookup && hasSpace))
     }
+
+    mutating func updateSpaces(_ memberships: [UInt64], current: Set<UInt64>?) {
+        hasSpace = !memberships.isEmpty
+        guard let current, !current.isEmpty, hasSpace else {
+            otherSpace = nil
+            return
+        }
+        otherSpace = current.isDisjoint(with: memberships)
+    }
 }
 
 enum WindowMatching {
@@ -28,8 +38,8 @@ enum WindowMatching {
             && abs(lhs.width - rhs.width) < 8 && abs(lhs.height - rhs.height) < 8
     }
     static func match(id: UInt32?, title: String, bounds: CGRect?, records: [WindowRecord], used: Set<UInt32>) -> WindowRecord? {
+        if let id { return used.contains(id) ? nil : records.first { $0.id == id } }
         let available = records.filter { !used.contains($0.id) }
-        if let id { return available.first { $0.id == id } }
         let matchesBounds: (WindowRecord) -> Bool = { sameBounds($0.bounds, bounds) }
         let geometry = available.filter(matchesBounds)
         let exact = title.isEmpty ? [] : geometry.filter { $0.title == title }
@@ -38,5 +48,13 @@ enum WindowMatching {
         // Do not guess between overlapping windows with the same geometry.
         let named = title.isEmpty ? [] : available.filter { $0.title == title }
         return named.count == 1 ? named[0] : nil
+    }
+
+    // Focus recovery relies on the selected CG window still existing. Use
+    // its current frame and reject conflicting titles when both are known.
+    static func compatibleTitles(_ lhs: String, _ rhs: String) -> Bool {
+        let left = lhs.trimmingCharacters(in: .whitespacesAndNewlines)
+        let right = rhs.trimmingCharacters(in: .whitespacesAndNewlines)
+        return left.isEmpty || right.isEmpty || left == right
     }
 }

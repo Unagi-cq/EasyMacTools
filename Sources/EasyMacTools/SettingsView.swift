@@ -2,17 +2,19 @@ import SwiftUI
 import AppKit
 import ServiceManagement
 
-final class SettingsWindow {
+final class SettingsWindow: ObservableObject {
     static let shared = SettingsWindow()
+    @Published var page = SettingsView.Page.general
     private var window: NSWindow?
 
-    func show(preferences: Preferences, switcher: WindowSwitcher) {
+    func show(preferences: Preferences, switcher: WindowSwitcher, page requestedPage: SettingsView.Page? = nil) {
+        if let requestedPage { page = requestedPage }
         if let window {
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             return
         }
-        let view = SettingsView(preferences: preferences, switcher: switcher)
+        let view = SettingsView(preferences: preferences, switcher: switcher, navigation: self)
         let visibleHeight = NSScreen.main?.visibleFrame.height ?? 900
         let initialHeight = min(680, max(180, visibleHeight - 52))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 590, height: initialHeight),
@@ -32,7 +34,7 @@ final class SettingsWindow {
 struct SettingsView: View {
     @ObservedObject var preferences: Preferences
     @ObservedObject var switcher: WindowSwitcher
-    @State private var page = Page.general
+    @ObservedObject var navigation: SettingsWindow
     @State private var loginStatus = SMAppService.mainApp.status
     @State private var loginError = ""
     @State private var relaunchError = ""
@@ -49,6 +51,7 @@ struct SettingsView: View {
     }
 
     var body: some View {
+        let page = navigation.page
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 48, height: 48)
@@ -61,8 +64,7 @@ struct SettingsView: View {
             HStack(spacing: 6) {
                 ForEach(Page.allCases) { item in
                     Button {
-                        page = item
-                        if item == .switcher { switcher.refreshPermissions() }
+                        navigation.page = item
                     } label: {
                         VStack(spacing: 6) {
                             Image(systemName: item.icon).font(.system(size: 19))
@@ -84,7 +86,7 @@ struct SettingsView: View {
                     case .switcher: switcherSettings
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
-            }
+            }.id(page)
             Divider()
             HStack {
                 Text("更改自动保存").font(.caption).foregroundStyle(.secondary)
@@ -92,7 +94,13 @@ struct SettingsView: View {
                 Button("关闭") { NSApp.keyWindow?.close() }.keyboardShortcut(.cancelAction)
             }.padding(.horizontal, 20).padding(.vertical, 12)
         }
-        .onAppear { refreshLogin(); switcher.refreshPermissions() }
+        .onAppear {
+            refreshLogin()
+            if page == .switcher { switcher.checkPermissions() }
+        }
+        .onChange(of: page) { newPage in
+            if newPage == .switcher { switcher.checkPermissions() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshLogin()
             if page == .switcher { switcher.checkPermissions() }
@@ -203,6 +211,12 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 18) {
             section("Command + Tab", subtitle: "Windows 风格的窗口级切换；关闭后恢复 macOS 原生快捷键。") {
                 Toggle("启用窗口切换器", isOn: Binding(get: { switcher.enabled }, set: { switcher.setEnabled($0) }))
+                if switcher.enabled {
+                    statusRow("快捷键", switcher.listenerDetail, color: switcher.listening ? .green : .orange)
+                    if !switcher.listening {
+                        Button("重试快捷键") { switcher.retryShortcut() }
+                    }
+                }
                 Text("连续按 Tab 选择窗口，Shift 反向，松开 Command 或 Enter 确认，Esc 取消。请避免与 AltTab 等软件冲突。")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -211,12 +225,17 @@ struct SettingsView: View {
                 Text("最小化窗口需要辅助功能识别；切换到该窗口时会自动恢复。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            permissions
-            section("窗口画面预览", subtitle: "切换时显示窗口缩略图和选中窗口的大图；画面不保存到磁盘，不上传。") {
+            section("窗口外观", subtitle: "窗口自动换行。超出屏幕时可以滚动查看其余窗口。") {
+                Picker("卡片尺寸", selection: Binding(get: { switcher.cardSize }, set: { switcher.setCardSize($0) })) {
+                    ForEach(SwitcherCardSize.allCases) { size in
+                        Text(size.title).tag(size)
+                    }
+                }
+                .pickerStyle(.segmented)
                 Toggle("显示窗口画面预览", isOn: Binding(get: { switcher.previewsEnabled }, set: { switcher.setPreviewsEnabled($0) }))
             }
+            permissions
             section("诊断") {
-                statusRow("快捷键", switcher.listenerDetail, color: switcher.listening ? .green : .secondary)
                 statusRow("输入监控", switcher.inputMonitoring ? "已授权" : "未单独授权（非必需）", color: .secondary)
                 Text(switcher.windowInventoryDetail).font(.caption).foregroundStyle(.secondary)
                 if let last = switcher.lastShortcut {
@@ -224,7 +243,10 @@ struct SettingsView: View {
                 } else { Text("尚未收到 Cmd+Tab") }
                 if switcher.repairCount > 0 { Text("已恢复接管 \(switcher.repairCount) 次") }
                 if !switcher.lastSwitchResult.isEmpty { Text(switcher.lastSwitchResult) }
-                Button("诊断日志") { NSWorkspace.shared.activateFileViewerSelecting([ShortcutTrace.url]) }
+                Button("诊断日志") {
+                    ShortcutTrace.flush()
+                    NSWorkspace.shared.activateFileViewerSelecting([ShortcutTrace.url])
+                }
             }
         }
     }
@@ -263,7 +285,7 @@ struct SettingsView: View {
             }
             HStack {
                 Button("定位当前 App") { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
-                Button("重新检测权限") { switcher.refreshPermissions() }
+                Button("重新检测权限") { switcher.checkPermissions() }
                 if Bundle.main.bundleURL.pathExtension == "app" {
                     Button("重启 EasyMacTools") { relaunch() }
                 }
@@ -310,7 +332,11 @@ struct SettingsView: View {
         }
     }
     private func statusRow(_ title: String, _ value: String, color: Color) -> some View {
-        HStack { Text(title); Spacer(); Text(value).foregroundStyle(color) }.font(.callout)
+        HStack(alignment: .firstTextBaseline) {
+            Text(title).fixedSize(horizontal: true, vertical: false)
+            Spacer()
+            Text(value).foregroundStyle(color).multilineTextAlignment(.trailing)
+        }.font(.callout)
     }
     private func refreshLogin() { loginStatus = SMAppService.mainApp.status }
     private func setLogin(_ enabled: Bool) {

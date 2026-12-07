@@ -3,23 +3,35 @@ import Foundation
 // Bounded local diagnostic trail. Only our registered shortcut IDs and lifecycle
 // events are recorded, never arbitrary keystrokes or window titles.
 enum ShortcutTrace {
-    static var url: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/EasyMacTools/shortcuts.log")
-    }
+    static let url = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Logs/EasyMacTools/shortcuts.log")
+    private static let queue = DispatchQueue(label: "com.unagi.easymactools.shortcut-log", qos: .utility)
+    private static let timestamp = ISO8601DateFormatter()
+    private static let maximumBytes = 64 * 1024
+
     static func write(_ message: String) {
-        let file = url
+        let date = Date()
+        queue.async { append(message, at: date) }
+    }
+
+    static func flush() { queue.sync {} }
+
+    private static func append(_ message: String, at date: Date) {
         let fm = FileManager.default
-        let line = Data((ISO8601DateFormatter().string(from: Date()) + " " + message + "\n").utf8)
+        let text = message.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
+        let line = Data("\(timestamp.string(from: date)) \(text)\n".utf8)
+        guard line.count <= maximumBytes else { return }
+        let attributes = try? fm.attributesOfItem(atPath: url.path)
+        let size = (attributes?[.size] as? NSNumber)?.intValue
         do {
-            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let size = (try? fm.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.intValue ?? 0
-            if !fm.fileExists(atPath: file.path) || size > 64 * 1024 {
-                try line.write(to: file, options: .atomic)
-            } else {
-                let handle = try FileHandle(forWritingTo: file)
+            if let size, size <= maximumBytes - line.count {
+                let handle = try FileHandle(forWritingTo: url)
                 defer { try? handle.close() }
                 try handle.seekToEnd()
                 try handle.write(contentsOf: line)
+            } else {
+                try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try line.write(to: url, options: .atomic)
             }
         } catch { /* Diagnostics must never prevent normal input. */ }
     }

@@ -1,4 +1,17 @@
 import Foundation
+
+let display = CGSize(width: 1280, height: 720)
+for showsPreviews in [true, false] {
+    let sizes = SwitcherCardSize.allCases.map {
+        SwitcherPanelLayout(visibleSize: display, windowCount: 8, showsPreviews: showsPreviews, size: $0)
+    }
+    precondition(sizes[0].cardWidth < sizes[1].cardWidth && sizes[1].cardWidth < sizes[2].cardWidth)
+    precondition(sizes.allSatisfy { !$0.scrolls && $0.columnCount * $0.rowCount >= 8 })
+}
+let many = SwitcherPanelLayout(visibleSize: display, windowCount: 75, showsPreviews: true, size: .high)
+precondition(many.scrolls && many.columnCount * many.rowCount >= 75)
+precondition(many.panelSize.width <= display.width && many.panelSize.height <= display.height)
+print("PASS: all eight windows fit at each card size, and larger inventories retain scrollable rows")
 import CoreGraphics
 
 func cpuUsesDeltaNotLifetime() {
@@ -69,6 +82,23 @@ precondition(SwitcherAccessPolicy(enabled: false, registered: true, accessibilit
 precondition(!SwitcherAccessPolicy(enabled: false, registered: true, accessibilityTrusted: false).acceptsShortcut)
 print("PASS: 8 logic tests (including AX true->false across consecutive shortcuts)")
 
+var refreshedSelection = SwitcherSelection()
+refreshedSelection.begin(count: 3, reverse: false)
+let previousRevision = refreshedSelection.revision
+precondition(refreshedSelection.reconcile(previous: ["first", "selected", "third"],
+                                          fresh: ["third", "selected", "new AX window"]) == ["selected", "third", "new AX window"])
+precondition(refreshedSelection.index == 0 && refreshedSelection.revision == previousRevision)
+precondition(refreshedSelection.reconcile(previous: ["selected", "third", "new AX window"],
+                                          fresh: ["third", "new AX window"]) == nil)
+refreshedSelection.begin(count: 0, reverse: true)
+let latestRevision = refreshedSelection.revision
+precondition(latestRevision != previousRevision)
+precondition(refreshedSelection.reconcile(previous: [], fresh: ["first", "second", "last"]) == ["first", "second", "last"])
+precondition(refreshedSelection.index == 2)
+refreshedSelection.invalidate()
+precondition(refreshedSelection.revision != latestRevision)
+print("PASS: latest windows preserve selection, remove stale rows, and invalidate older session revisions")
+
 // Two Chrome windows can have identical titles and overlapping frames. Their
 // WindowServer IDs must stay distinct, and AX matching must be one-to-one.
 let chromeRect = CGRect(x: 50, y: 50, width: 1100, height: 800)
@@ -95,6 +125,15 @@ precondition(titlelessWindow.needsSpaceLookup && titlelessWindow.isNormalCandida
 precondition(!toolbarInSpace.isNormalCandidate)
 precondition(chromeHelpers[4].needsSpaceLookup && !chromeHelpers[4].isNormalCandidate)
 precondition(chromeWindows.allSatisfy { !$0.needsSpaceLookup })
+var secondDesktop = titlelessWindow
+secondDesktop.updateSpaces([3], current: [1, 2])
+precondition(secondDesktop.isNormalCandidate && secondDesktop.otherSpace == true)
+secondDesktop.updateSpaces([2, 3], current: [1, 2])
+precondition(secondDesktop.isNormalCandidate && secondDesktop.otherSpace == false)
+secondDesktop.updateSpaces([3], current: nil)
+precondition(secondDesktop.isNormalCandidate && secondDesktop.otherSpace == nil)
+secondDesktop.updateSpaces([], current: [1, 2])
+precondition(!secondDesktop.isNormalCandidate && secondDesktop.otherSpace == nil)
 precondition(WindowMatching.match(id: 101, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: [])?.id == 101)
 precondition(WindowMatching.match(id: 102, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: [101])?.id == 102)
 precondition(WindowMatching.match(id: 101, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: [101]) == nil)
@@ -105,6 +144,9 @@ precondition(movedChrome.isNormalCandidate) // A real window on another Space mu
 precondition(WindowMatching.match(id: nil, title: "", bounds: movedChrome.bounds, records: chromeWindows + [movedChrome], used: [])?.id == 103)
 precondition(WindowMatching.match(id: nil, title: "另一个窗口", bounds: nil, records: [movedChrome], used: [])?.id == 103)
 precondition(WindowMatching.match(id: 999, title: "另一个窗口", bounds: movedChrome.bounds, records: [movedChrome], used: []) == nil)
+precondition(WindowMatching.compatibleTitles(" 新标签页 ", "新标签页"))
+precondition(WindowMatching.compatibleTitles("", "新标签页"))
+precondition(!WindowMatching.compatibleTitles("旧标签页", "新标签页"))
 print("PASS: independent Chrome IDs, overlapping/duplicate titles, one-to-one and offscreen window matching")
 print("PASS: two normal Chrome windows retained; hidden toolbars, helper windows and tiny surfaces excluded")
 

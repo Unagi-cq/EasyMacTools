@@ -10,81 +10,93 @@ final class WindowPreviewStore: ObservableObject {
     @Published private(set) var images: [String: NSImage] = [:]
     @Published private(set) var unavailable: Set<String> = []
     @Published private(set) var notice = ""
+    private static let imageLimit = 24
     private var generation = 0
-    private var request = 0
-    private var windows: [CGWindowID: SCWindow] = [:]
-    private var pending: [SwitchTarget] = []
-    private var capturedAt: [String: Date] = [:]
+    private var windows: [CGWindowID: SCWindow]?
+    private var queue = WindowPreviewQueue()
+    private var capturedAt: [String: TimeInterval] = [:]
     private var selectedID: String?
-    private var busy = false
-    private var ready = false
     private var legacy: SingleWindowFrame?
-    private var timeout: DispatchWorkItem?
+    private var discoveryTimeout: DispatchWorkItem?
+    private var captureTimeout: DispatchWorkItem?
 
     func begin(targets: [SwitchTarget], selected: Int, allowed: Bool) {
         cancel()
         guard allowed, CGPreflightScreenCaptureAccess() else { return }
+        let pending = Array(targets.lazy.compactMap(captureTarget).prefix(Self.imageLimit))
+        guard !pending.isEmpty else { return }
+        queue.reset(targets: pending)
+        if targets.indices.contains(selected) { prioritize(targets[selected]) }
+
         let version = generation
-        let selectedTarget = targets.indices.contains(selected) ? targets[selected] : nil
-        selectedID = selectedTarget?.id
-        pending = Array(targets.filter { $0.windowID != nil }.prefix(24))
-        if let selectedTarget, selectedTarget.windowID != nil {
-            pending.removeAll { $0.id == selectedTarget.id }
-            pending.insert(selectedTarget, at: 0)
-        }
         notice = "正在读取窗口画面…"
-        SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) { [weak self] content, _ in
-            DispatchQueue.main.async {
-                guard let self, self.generation == version else { return }
-                guard let content else {
-                    self.notice = "无法读取画面；请检查屏幕录制授权，必要时重新启动 App"
-                    return
-                }
-                self.windows = Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
-                self.ready = true
-                self.notice = ""
-                self.next(version: version)
-            }
+        let deadline = DispatchWorkItem { [weak self] in
+            self?.finishDiscovery(nil, version: version, failure: "读取可预览窗口超时。可关闭切换面板后重试。")
         }
+        discoveryTimeout = deadline
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: deadline)
+        SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) { [weak self] content, _ in
+            DispatchQueue.main.async { self?.finishDiscovery(content, version: version) }
+        }
+    }
+
+    private func finishDiscovery(_ content: SCShareableContent?, version: Int,
+                                 failure: String = "无法读取画面。请检查屏幕录制权限，必要时重启 App。") {
+        guard generation == version, let discoveryTimeout else { return }
+        discoveryTimeout.cancel()
+        self.discoveryTimeout = nil
+        guard let content else { notice = failure; return }
+        windows = Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
+        notice = ""
+        next(version: version)
     }
 
     func prioritize(_ target: SwitchTarget) {
         selectedID = target.id
-        guard ready, target.windowID != nil, Date().timeIntervalSince(capturedAt[target.id] ?? .distantPast) >= 0.8 else { return }
-        pending.removeAll { $0.id == target.id }
-        pending.insert(target, at: 0)
+        var requestTarget = captureTarget(target)
+        if let id = requestTarget?.windowID, let windows, windows[id] == nil {
+            if !unavailable.contains(target.id) { unavailable.insert(target.id) }
+            requestTarget = nil
+        }
+        queue.prioritize(requestTarget, at: ProcessInfo.processInfo.systemUptime)
         next(version: generation)
+    }
+
+    private func captureTarget(_ target: SwitchTarget) -> WindowPreviewQueue.Target? {
+        target.windowID.map { WindowPreviewQueue.Target(id: target.id, windowID: $0) }
     }
 
     func cancel() {
         generation += 1
-        request += 1
-        timeout?.cancel()
-        timeout = nil
+        discoveryTimeout?.cancel()
+        discoveryTimeout = nil
+        captureTimeout?.cancel()
+        captureTimeout = nil
         legacy?.cancel()
         legacy = nil
-        windows = [:]
-        pending = []
+        windows = nil
+        queue.reset()
         images = [:]
         unavailable = []
         capturedAt = [:]
         selectedID = nil
-        busy = false
-        ready = false
         notice = ""
     }
 
     private func next(version: Int) {
-        guard generation == version, ready, !busy, !pending.isEmpty else { return }
-        let target = pending.removeFirst()
-        guard let id = target.windowID, let window = windows[id] else {
-            unavailable.insert(target.id)
-            next(version: version)
-            return
+        guard generation == version, let windows else { return }
+        while let request = queue.next() {
+            guard let window = windows[request.target.windowID] else {
+                _ = queue.finish(request, at: ProcessInfo.processInfo.systemUptime)
+                unavailable.insert(request.target.id)
+                continue
+            }
+            capture(window, request: request, version: version)
+            break
         }
-        busy = true
-        request += 1
-        let serial = request
+    }
+
+    private func capture(_ window: SCWindow, request: WindowPreviewQueue.Request, version: Int) {
         let config = SCStreamConfiguration()
         let size = window.frame.size
         let scale = min(800 / max(1, size.width), 480 / max(1, size.height), 1)
@@ -96,27 +108,11 @@ final class WindowPreviewStore: ObservableObject {
         config.pixelFormat = kCVPixelFormatType_32BGRA
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let complete: (CGImage?) -> Void = { [weak self] image in
-            DispatchQueue.main.async {
-                guard let self, self.generation == version, self.request == serial else { return }
-                self.timeout?.cancel()
-                self.timeout = nil
-                self.legacy = nil
-                self.busy = false
-                self.capturedAt[target.id] = Date()
-                if let image {
-                    if self.images.count >= 24, self.images[target.id] == nil,
-                       let oldest = self.capturedAt.filter({ $0.key != self.selectedID && self.images[$0.key] != nil }).min(by: { $0.value < $1.value })?.key {
-                        self.images.removeValue(forKey: oldest)
-                    }
-                    self.images[target.id] = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
-                    self.unavailable.remove(target.id)
-                } else { self.unavailable.insert(target.id) }
-                self.next(version: version)
-            }
+            DispatchQueue.main.async { self?.finishCapture(request, image: image, version: version) }
         }
         if #available(macOS 14.0, *) {
-            let deadline = DispatchWorkItem { complete(nil) }
-            timeout = deadline
+            let deadline = DispatchWorkItem { [weak self] in self?.finishCapture(request, image: nil, version: version) }
+            captureTimeout = deadline
             DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: deadline)
             SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) { image, _ in complete(image) }
         } else {
@@ -124,6 +120,28 @@ final class WindowPreviewStore: ObservableObject {
             legacy = capture
             capture.start()
         }
+    }
+
+    private func finishCapture(_ request: WindowPreviewQueue.Request, image: CGImage?, version: Int) {
+        let time = ProcessInfo.processInfo.systemUptime
+        guard generation == version, queue.finish(request, at: time) else { return }
+        captureTimeout?.cancel()
+        captureTimeout = nil
+        legacy = nil
+        let id = request.target.id
+        if let image {
+            if images.count >= Self.imageLimit, images[id] == nil,
+               let oldest = capturedAt.filter({ $0.key != selectedID }).min(by: { $0.value < $1.value })?.key {
+                images.removeValue(forKey: oldest)
+                capturedAt.removeValue(forKey: oldest)
+            }
+            images[id] = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+            capturedAt[id] = time
+            unavailable.remove(id)
+        } else {
+            unavailable.insert(id)
+        }
+        next(version: version)
     }
 }
 
@@ -136,6 +154,7 @@ private final class SingleWindowFrame: NSObject, SCStreamOutput, SCStreamDelegat
     private var timeout: DispatchWorkItem?
     private let completion: (CGImage?) -> Void
     private let frameQueue = DispatchQueue(label: "com.unagi.easymactools.preview-frame", qos: .userInitiated)
+    private var frameSubmitted = false // Used only by the serial frame queue.
     private let context = CIContext(options: [.cacheIntermediates: false])
 
     init(filter: SCContentFilter, configuration: SCStreamConfiguration, completion: @escaping (CGImage?) -> Void) {
@@ -172,12 +191,13 @@ private final class SingleWindowFrame: NSObject, SCStreamOutput, SCStreamDelegat
         DispatchQueue.main.async { [weak self] in self?.finish(nil) }
     }
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, sampleBuffer.isValid,
+        guard !frameSubmitted, type == .screen, sampleBuffer.isValid,
               let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let raw = attachments.first?[.status] as? Int, raw == SCFrameStatus.complete.rawValue,
               let buffer = sampleBuffer.imageBuffer else { return }
         let source = CIImage(cvPixelBuffer: buffer)
-        let image = context.createCGImage(source, from: source.extent)
+        guard let image = context.createCGImage(source, from: source.extent) else { return }
+        frameSubmitted = true
         DispatchQueue.main.async { [weak self] in self?.finish(image) }
     }
 }

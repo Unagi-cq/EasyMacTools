@@ -29,11 +29,11 @@ bash ./build.sh
 open dist/EasyMacTools.app
 ```
 
-Use the menu bar icon for metrics and the gear for settings. Builds are ad-hoc signed by default and not notarized. Review normal macOS security prompts and verify the source; do not disable global security protections. Quit the old app before replacing it.
+Use the menu bar icon for metrics and the gear for settings. If you regularly build on the same Mac, run `bash ./Scripts/setup-local-signing.sh` once. Subsequent `bash ./build.sh` runs reuse the same certificate from your keychain. Keychain may ask you to allow `codesign` to use the key the first time. Grant permissions once when moving from an ad-hoc build, then keep using the same certificate and app path. Quit the app before replacing it. Builds without a configured identity and GitHub downloads are ad-hoc signed and not notarized.
 
 ## Window switching
 
-Enable the optional switcher in Preferences → Window Switching. Grant Accessibility access for precise window activation and Screen Recording access for thumbnails and the selected-window preview. Some macOS versions require an app restart after granting capture permission. Avoid conflicts with other shortcuts.
+Enable the optional switcher in Preferences → Window Switching. Choose a card size in Window Appearance. The cards wrap and scroll vertically if the list exceeds the screen. Grant Accessibility access for precise window activation and Screen Recording access for previews. Some macOS versions require an app restart after granting capture permission. Avoid conflicts with other shortcuts.
 
 Only normal windows appear. Hidden toolbars, internal helpers, tiny surfaces and apps without windows are excluded. Separate windows from the same app and identifiable document windows on other Spaces are retained. Opt into minimized windows in Settings. All permission controls and explanations live in Settings; the switcher itself shows no authorization prompts.
 

@@ -10,6 +10,8 @@ struct SwitchTarget: Identifiable {
     let minimized: Bool
     let bounds: CGRect?
     var windowID: CGWindowID? = nil
+    var hasWindowServerRecord = false
+    var otherSpace: Bool? = nil
     var appName: String { app.localizedName ?? "未知应用" }
     var isWindow: Bool { window != nil || windowID != nil }
 }
@@ -20,19 +22,32 @@ struct WindowInventory {
     let appFallbackCount: Int
     let statusSummary: String
     var excludedWindowIDs: Set<CGWindowID> = []
+    var minimizedWindowIDs: Set<CGWindowID> = []
 }
 
 struct WindowFocusResult {
+    enum Fallback: String {
+        case accessibilityRequired, windowUnavailable
+    }
+
     let activated: Bool
     let raiseStatus: Int32?
     let focusedStatus: Int32?
+    var fallback: Fallback = .windowUnavailable
+    var reachedTargetSpace: Bool? = nil
     var message: String {
+        if reachedTargetSpace == false { return "未能切换到目标窗口所在的桌面" }
         if raiseStatus == 0 || focusedStatus == 0 { return "已请求精确窗口切换" }
-        if activated { return "已切换应用；精确窗口定位需要可用的辅助功能权限" }
-        return "目标窗口已关闭或应用无法激活"
+        if reachedTargetSpace == true { return "已切换到目标桌面" }
+        if activated {
+            return fallback == .accessibilityRequired ? "已切换应用。精确窗口定位需要辅助功能权限"
+                : "已切换应用。未能定位选中的窗口"
+        }
+        return "目标窗口当前不可用"
     }
     var trace: String {
-        "appActivated=\(activated), AXRaise=\(raiseStatus.map(String.init) ?? "n/a"), AXFocus=\(focusedStatus.map(String.init) ?? "n/a")"
+        let resolved = raiseStatus == 0 || focusedStatus == 0
+        return "appActivated=\(activated), AXRaise=\(raiseStatus.map(String.init) ?? "n/a"), AXFocus=\(focusedStatus.map(String.init) ?? "n/a"), targetSpaceReached=\(reachedTargetSpace.map(String.init) ?? "n/a"), fallback=\(resolved ? "n/a" : fallback.rawValue)"
     }
 }
 
@@ -56,6 +71,7 @@ enum WindowCatalog {
     // optional bridge cannot be resolved.
     private typealias MainConnection = @convention(c) () -> Int32
     private typealias CopySpacesForWindows = @convention(c) (Int32, Int32, CFArray) -> Unmanaged<CFArray>?
+    private typealias CopyManagedDisplaySpaces = @convention(c) (Int32) -> Unmanaged<CFArray>?
     private static let spaceAPI: (connection: MainConnection, copySpaces: CopySpacesForWindows)? = {
         let processSymbols = UnsafeMutableRawPointer(bitPattern: -2)
         guard let connection = dlsym(processSymbols, "SLSMainConnectionID"),
@@ -63,13 +79,40 @@ enum WindowCatalog {
         return (unsafeBitCast(connection, to: MainConnection.self), unsafeBitCast(copySpaces, to: CopySpacesForWindows.self))
     }()
 
-    private static func hasSpace(_ id: CGWindowID) -> Bool {
-        guard let spaceAPI else { return false }
-        let connection = spaceAPI.connection()
-        guard connection != 0 else { return false }
+    private typealias GetProcess = @convention(c) (pid_t, UnsafeMutablePointer<ProcessSerialNumber>) -> OSStatus
+    private typealias SetFrontWindow = @convention(c) (UnsafeMutablePointer<ProcessSerialNumber>, CGWindowID, UInt32) -> Int32
+    private static let windowActivationAPI: (getProcess: GetProcess, setFront: SetFrontWindow)? = {
+        let processSymbols = UnsafeMutableRawPointer(bitPattern: -2)
+        guard let getProcess = dlsym(processSymbols, "GetProcessForPID"),
+              let setFront = dlsym(processSymbols, "_SLPSSetFrontProcessWithOptions") else { return nil }
+        return (unsafeBitCast(getProcess, to: GetProcess.self), unsafeBitCast(setFront, to: SetFrontWindow.self))
+    }()
+
+    private static let copyManagedDisplaySpaces: CopyManagedDisplaySpaces? = {
+        let processSymbols = UnsafeMutableRawPointer(bitPattern: -2)
+        guard let symbol = dlsym(processSymbols, "SLSCopyManagedDisplaySpaces") else { return nil }
+        return unsafeBitCast(symbol, to: CopyManagedDisplaySpaces.self)
+    }()
+
+    private static func spaces(for id: CGWindowID, connection: Int32) -> [UInt64] {
+        guard let spaceAPI, connection != 0 else { return [] }
         let allSpaces: Int32 = 0x7
-        guard let spaces = spaceAPI.copySpaces(connection, allSpaces, [id] as CFArray)?.takeRetainedValue() else { return false }
-        return CFArrayGetCount(spaces) > 0
+        let memberships = spaceAPI.copySpaces(connection, allSpaces, [id] as CFArray)?.takeRetainedValue()
+        return memberships as? [UInt64] ?? []
+    }
+
+    private static func currentSpaces(connection: Int32) -> Set<UInt64>? {
+        guard connection != 0, let copyManagedDisplaySpaces,
+              let displays = copyManagedDisplaySpaces(connection)?.takeRetainedValue() as? [[String: Any]],
+              !displays.isEmpty else { return nil }
+        var spaces: Set<UInt64> = []
+        for display in displays {
+            guard let current = display["Current Space"] as? [String: Any],
+                  let id = (current["ManagedSpaceID"] as? UInt64) ?? (current["id64"] as? UInt64),
+                  id != 0 else { return nil }
+            spaces.insert(id)
+        }
+        return spaces
     }
 
     private static func attribute<T>(_ element: AXUIElement, _ name: String) -> T? {
@@ -86,11 +129,17 @@ enum WindowCatalog {
         return CGRect(origin: point, size: dimensions)
     }
 
-    static func records() -> [WindowRecord] {
+    static func records(appPIDs: Set<pid_t>? = nil, skipSpaceLookup: Set<CGWindowID> = [],
+                        checkSpaces: Bool = true) -> [WindowRecord] {
+        if appPIDs?.isEmpty == true { return [] }
         let infos = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        var connection: Int32?
+        var activeSpaces: Set<UInt64>?
+        var readActiveSpaces = false
         return infos.enumerated().compactMap { rank, info in
             guard let id = info[kCGWindowNumber as String] as? UInt32, id != 0,
                   let pid = info[kCGWindowOwnerPID as String] as? Int32,
+                  appPIDs?.contains(pid) ?? true,
                   let layer = info[kCGWindowLayer as String] as? Int, layer == 0,
                   let data = info[kCGWindowBounds as String] as? [String: Any],
                   let rect = CGRect(dictionaryRepresentation: data as CFDictionary), rect.width >= 40, rect.height >= 40,
@@ -98,7 +147,17 @@ enum WindowCatalog {
             let title = (info[kCGWindowName as String] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             var record = WindowRecord(id: id, pid: pid, title: title, bounds: rect,
                 onScreen: info[kCGWindowIsOnscreen as String] as? Bool ?? false, rank: rank)
-            if record.needsSpaceLookup { record.hasSpace = hasSpace(id) }
+            if checkSpaces, !record.onScreen, !skipSpaceLookup.contains(id),
+               record.needsSpaceLookup || record.isNormalCandidate {
+                if connection == nil { connection = spaceAPI?.connection() ?? 0 }
+                let connection = connection ?? 0
+                let memberships = spaces(for: id, connection: connection)
+                if !memberships.isEmpty && !readActiveSpaces {
+                    activeSpaces = currentSpaces(connection: connection)
+                    readActiveSpaces = true
+                }
+                record.updateSpaces(memberships, current: activeSpaces)
+            }
             return record
         }
     }
@@ -108,77 +167,108 @@ enum WindowCatalog {
     private static func target(_ record: WindowRecord, app: NSRunningApplication, cached: SwitchTarget? = nil, number: Int) -> SwitchTarget {
         SwitchTarget(id: record.identity, app: app,
             title: !record.title.isEmpty ? record.title : (cached?.title ?? "\(app.localizedName ?? "应用") · 窗口 \(number)"),
-            window: cached?.window, minimized: cached?.minimized ?? false, bounds: record.bounds, windowID: record.id)
+            window: cached?.window, minimized: !record.onScreen && (cached?.minimized ?? false),
+            bounds: record.bounds, windowID: record.id, hasWindowServerRecord: true,
+            otherSpace: record.onScreen ? false : record.otherSpace)
     }
 
     // First keypress uses the same visible-window policy as the AX inventory.
     // Never substitute an app with no eligible windows as an extra fake row.
-    static func quickTargets(apps: [NSRunningApplication], cached: [SwitchTarget], frontPID: pid_t?, includeMinimized: Bool = false, excludedWindowIDs: Set<CGWindowID> = []) -> [SwitchTarget] {
-        let records = records()
-        var result: [SwitchTarget] = []
-        for app in regularApps(apps) {
-            let current = records.filter { $0.pid == app.processIdentifier && $0.isNormalCandidate && !excludedWindowIDs.contains($0.id) }
-            let prior = cached.filter { $0.app.processIdentifier == app.processIdentifier }
-            for (index, record) in current.enumerated() {
-                result.append(target(record, app: app, cached: prior.first { $0.windowID == record.id }, number: index + 1))
+    static func quickTargets(apps: [NSRunningApplication], cached: [SwitchTarget], frontPID: pid_t?,
+                             includeMinimized: Bool = false, excludedWindowIDs: Set<CGWindowID> = [],
+                             minimizedWindowIDs: Set<CGWindowID> = [], includeAXOnly: Bool = false) -> [SwitchTarget] {
+        let apps = regularApps(apps)
+        let records = records(appPIDs: Set(apps.map(\.processIdentifier)),
+                              skipSpaceLookup: excludedWindowIDs)
+        let recordsByPID = Dictionary(grouping: records, by: \.pid)
+        let cacheByPID = Dictionary(grouping: cached, by: { $0.app.processIdentifier })
+        var result: [(target: SwitchTarget, rank: Int)] = []
+        for app in apps {
+            let pid = app.processIdentifier
+            let appRecords = recordsByPID[pid] ?? []
+            let prior = cacheByPID[pid] ?? []
+            let cachedByID = Dictionary(prior.compactMap { target in target.windowID.map { ($0, target) } },
+                                        uniquingKeysWith: { first, _ in first })
+            var addedIDs: Set<String> = []
+            for record in appRecords {
+                let previous = cachedByID[record.id]
+                let knownMinimized = minimizedWindowIDs.contains(record.id)
+                if excludedWindowIDs.contains(record.id), !knownMinimized || !record.onScreen { continue }
+                let wasMinimized = knownMinimized || previous?.minimized == true
+                if !includeMinimized, wasMinimized, !record.onScreen { continue }
+                guard record.isNormalCandidate || previous?.window != nil,
+                      addedIDs.insert(record.identity).inserted else { continue }
+                let item = target(record, app: app, cached: previous, number: addedIDs.count)
+                result.append((item, record.rank + (record.onScreen ? 0 : 10000)))
             }
-            let visibleIDs = Set(current.map(\.id))
-            let allIDs = Set(records.filter { $0.pid == app.processIdentifier }.map(\.id))
-            let axOnly = prior.filter { target in
-                guard target.window != nil, !target.minimized || includeMinimized else { return false }
-                return target.windowID.map { allIDs.contains($0) && !visibleIDs.contains($0) && !excludedWindowIDs.contains($0) } ?? true
+            if includeAXOnly {
+                // Only a just-completed AX read can corroborate a row that has
+                // no current CG record. Never show orphaned cache on keydown.
+                for target in prior where target.window != nil && !target.hasWindowServerRecord && (!target.minimized || includeMinimized) {
+                    if let id = target.windowID, excludedWindowIDs.contains(id) { continue }
+                    if addedIDs.insert(target.id).inserted { result.append((target, 20000)) }
+                }
             }
-            result += axOnly
         }
-        let ranks = Dictionary(records.map { ($0.identity, $0.rank + ($0.onScreen ? 0 : 10000)) }, uniquingKeysWith: min)
-        result.sort { (ranks[$0.id] ?? 20000) < (ranks[$1.id] ?? 20000) }
-        if let index = result.firstIndex(where: { $0.app.processIdentifier == frontPID }) {
-            result.insert(result.remove(at: index), at: 0)
+        var targets = result.sorted { $0.rank < $1.rank }.map(\.target)
+        if let index = targets.firstIndex(where: { $0.app.processIdentifier == frontPID }) {
+            targets.insert(targets.remove(at: index), at: 0)
         }
-        return result
+        return targets
     }
 
     static func collect(apps: [NSRunningApplication], frontPID: pid_t?, includeMinimized: Bool = false) -> WindowInventory {
-        let records = records()
+        let apps = regularApps(apps)
+        let recordsByPID = Dictionary(grouping: records(appPIDs: Set(apps.map(\.processIdentifier))), by: \.pid)
         var result: [(SwitchTarget, Int)] = []
         var statuses: [Int32: Int] = [:]
         var excluded: Set<CGWindowID> = []
-        for (appIndex, app) in regularApps(apps).enumerated() {
+        var minimizedWindowIDs: Set<CGWindowID> = []
+        let trusted = AXIsProcessTrusted()
+        for (appIndex, app) in apps.enumerated() {
             let pid = app.processIdentifier
-            let appRecords = records.filter { $0.pid == pid }
-            let element = AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(element, 0.4)
-            var value: CFTypeRef?
-            let status = AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &value)
+            let appRecords = recordsByPID[pid] ?? []
+            let candidates = appRecords.filter(\.isNormalCandidate)
+            let (windows, focused, status) = trusted ? accessibleWindows(pid: pid, readFocused: pid == frontPID)
+                : ([], nil, AXError.apiDisabled)
             statuses[status.rawValue, default: 0] += 1
-            let windows = status == .success ? value as? [AXUIElement] ?? [] : []
-            let focused: AXUIElement? = windows.isEmpty ? nil : attribute(element, kAXFocusedWindowAttribute)
+            let recordsByID = windows.isEmpty ? [:] : Dictionary(appRecords.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             var used: Set<UInt32> = []
-            var seenAX: [AXUIElement] = []
+            var seenAX: Set<AXUIElement> = []
             for (index, window) in windows.enumerated() {
+                guard seenAX.insert(window).inserted else { continue }
                 let role: String? = attribute(window, kAXRoleAttribute)
+                guard role == kAXWindowRole else { continue }
                 let subrole: String? = attribute(window, kAXSubroleAttribute)
-                guard role == kAXWindowRole,
-                      !seenAX.contains(where: { CFEqual($0, window) }) else { continue }
-                seenAX.append(window)
                 let title: String = attribute(window, kAXTitleAttribute) ?? ""
                 let minimized: Bool = attribute(window, kAXMinimizedAttribute) ?? false
                 let rect = bounds(window)
                 let exactID = identifier(window)
-                let record = WindowMatching.match(id: exactID, title: title, bounds: rect, records: appRecords, used: used)
+                if let exactID, used.contains(exactID) { continue }
+                let record: WindowRecord?
+                if let exactID {
+                    record = recordsByID[exactID]
+                } else {
+                    record = WindowMatching.match(id: nil, title: title, bounds: rect, records: candidates, used: used)
+                }
                 let id = record?.id ?? exactID
                 let normal = subrole == kAXStandardWindowSubrole || subrole == nil
-                let closeButton: AXUIElement? = subrole == kAXStandardWindowSubrole ? attribute(window, kAXCloseButtonAttribute) : nil
-                let verifiedDocument = subrole == kAXStandardWindowSubrole && closeButton != nil
-                    && (rect.map { $0.width >= 120 && $0.height >= 80 } ?? false)
-                guard normal, !minimized || includeMinimized,
-                      record?.isNormalCandidate == true || verifiedDocument else {
+                let normalCGWindow = record?.isNormalCandidate == true
+                let documentSized = rect.map { $0.width >= 120 && $0.height >= 80 } ?? minimized
+                let closeButton: AXUIElement? = !normalCGWindow && subrole == kAXStandardWindowSubrole && documentSized
+                    ? attribute(window, kAXCloseButtonAttribute) : nil
+                guard normal, normalCGWindow || closeButton != nil else {
                     // Consume nonstandard AX IDs so the CG merge cannot re-add
                     // floating panels or system dialogs we just excluded.
                     if let id { used.insert(id); excluded.insert(id) }
                     continue
                 }
-                if id == nil, !minimized, appRecords.contains(where: { WindowMatching.sameBounds($0.bounds, rect) }) {
+                if minimized, let id { minimizedWindowIDs.insert(id) }
+                guard !minimized || includeMinimized else {
+                    if let id { used.insert(id); excluded.insert(id) }
+                    continue
+                }
+                if id == nil, !minimized, candidates.contains(where: { WindowMatching.sameBounds($0.bounds, rect) }) {
                     // Ambiguous AX windows are represented by their independent
                     // WindowServer rows, rather than duplicated or guessed.
                     continue
@@ -186,12 +276,13 @@ enum WindowCatalog {
                 if let id { guard used.insert(id).inserted else { continue } }
                 let target = SwitchTarget(id: id.map { "\(pid):window:\($0)" } ?? "\(pid):ax:\(CFHash(window))", app: app,
                     title: title.isEmpty ? "\(app.localizedName ?? "应用") · 窗口 \(index + 1)" : title,
-                    window: window, minimized: minimized, bounds: rect ?? record?.bounds, windowID: id)
+                    window: window, minimized: minimized, bounds: rect ?? record?.bounds,
+                    windowID: id, hasWindowServerRecord: record != nil,
+                    otherSpace: record.flatMap { $0.onScreen ? false : $0.otherSpace })
                 let isFront = pid == frontPID && focused.map { CFEqual($0, window) } == true
                 result.append((target, isFront ? -1 : (record.map { $0.rank + ($0.onScreen ? 0 : 10000) } ?? 15000 + appIndex * 100 + index)))
             }
             // Include missing windows even if AX returned a partial success.
-            let candidates = appRecords.filter(\.isNormalCandidate)
             for (index, record) in candidates.enumerated() where !used.contains(record.id) {
                 result.append((target(record, app: app, number: index + 1), record.rank + (record.onScreen ? 0 : 10000)))
             }
@@ -199,36 +290,176 @@ enum WindowCatalog {
         let targets = result.sorted { $0.1 < $1.1 }.map(\.0)
         let count = targets.filter(\.isWindow).count
         let summary = statuses.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: ",")
-        return WindowInventory(targets: targets, windowCount: count, appFallbackCount: targets.count - count, statusSummary: summary, excludedWindowIDs: excluded)
+        return WindowInventory(targets: targets, windowCount: count, appFallbackCount: targets.count - count,
+                               statusSummary: summary, excludedWindowIDs: excluded, minimizedWindowIDs: minimizedWindowIDs)
     }
 
-    static func focus(_ target: SwitchTarget) -> WindowFocusResult {
-        guard !target.app.isTerminated else { return WindowFocusResult(activated: false, raiseStatus: nil, focusedStatus: nil) }
+    private static func accessibleWindows(pid: pid_t, readFocused: Bool) -> ([AXUIElement], AXUIElement?, AXError) {
+        let element = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(element, 0.4)
+        var value: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &value)
+        let windows = status == .success ? value as? [AXUIElement] ?? [] : []
+        let focused: AXUIElement? = readFocused && !windows.isEmpty ? attribute(element, kAXFocusedWindowAttribute) : nil
+        return (windows, focused, status)
+    }
+
+    static func focus(_ target: SwitchTarget, shouldContinue: () -> Bool = { true }) -> WindowFocusResult {
+        let unavailable = WindowFocusResult(activated: false, raiseStatus: nil, focusedStatus: nil)
+        guard !target.app.isTerminated, shouldContinue() else { return unavailable }
+        let record = activationRecord(for: target)
+        guard !target.hasWindowServerRecord || record != nil, shouldContinue() else { return unavailable }
+        guard AXIsProcessTrusted() else {
+            return WindowFocusResult(activated: activate(target.app), raiseStatus: nil, focusedStatus: nil,
+                                     fallback: .accessibilityRequired)
+        }
+
         let appElement = AXUIElementCreateApplication(target.app.processIdentifier)
         AXUIElementSetMessagingTimeout(appElement, 0.5)
-        let current: [AXUIElement] = attribute(appElement, kAXWindowsAttribute) ?? []
-        var window = target.window
-        if window == nil, let id = target.windowID {
-            window = current.first { identifier($0) == id }
-            if window == nil {
-                let matches = current.filter { candidate in
-                    let title: String = attribute(candidate, kAXTitleAttribute) ?? ""
-                    let record = WindowRecord(id: id, pid: target.app.processIdentifier, title: target.title,
-                        bounds: target.bounds ?? .zero, onScreen: true, rank: 0)
-                    return WindowMatching.match(id: nil, title: title, bounds: bounds(candidate), records: [record], used: []) != nil
+        if let record, !record.onScreen, (target.otherSpace == true || !target.minimized) {
+            return focusOffscreen(target, record: record, in: appElement, shouldContinue: shouldContinue)
+        }
+        let cached = validCachedWindow(for: target)
+        guard let window = cached ?? locateWindow(for: target, in: appElement, record: record) else {
+            guard target.windowID != nil || target.window == nil,
+                  shouldContinue() else { return unavailable }
+            return WindowFocusResult(activated: activate(target.app), raiseStatus: nil, focusedStatus: nil)
+        }
+
+        guard shouldContinue() else { return unavailable }
+        target.app.unhide()
+        AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        guard shouldContinue() else { return unavailable }
+        let activated = activate(target.app, unhide: false)
+        guard shouldContinue() else { return unavailable }
+        var (focused, raised) = focus(window, in: appElement)
+        if cached != nil, focused != .success, raised != .success,
+           focused == .invalidUIElement || raised == .invalidUIElement,
+           shouldContinue(), let replacement = locateWindow(for: target, in: appElement, record: record, ignoring: window),
+           shouldContinue() {
+            AXUIElementSetAttributeValue(replacement, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            (focused, raised) = focus(replacement, in: appElement)
+        }
+        let fallback: WindowFocusResult.Fallback = focused == .apiDisabled || raised == .apiDisabled
+            ? .accessibilityRequired : .windowUnavailable
+        return WindowFocusResult(activated: activated, raiseStatus: raised.rawValue,
+                                 focusedStatus: focused.rawValue, fallback: fallback)
+    }
+
+    private static func focusOffscreen(_ target: SwitchTarget, record: WindowRecord, in app: AXUIElement,
+                                       shouldContinue: () -> Bool) -> WindowFocusResult {
+        let failed = WindowFocusResult(activated: false, raiseStatus: nil, focusedStatus: nil, reachedTargetSpace: false)
+        guard shouldContinue() else { return failed }
+        if target.app.isHidden { target.app.unhide() }
+        if target.minimized, let window = validCachedWindow(for: target), shouldContinue() {
+            AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        }
+
+        // Activating only the app can bring up a different window of that same
+        // app. Ask WindowServer to activate the exact ID, even if AXWindows
+        // won't expose that window until its Space becomes active.
+        var process = ProcessSerialNumber()
+        let userGeneratedActivation: UInt32 = 0x200
+        guard shouldContinue() else { return failed }
+        let requested = windowActivationAPI.map { api in
+            api.getProcess(record.pid, &process) == noErr
+                && api.setFront(&process, record.id, userGeneratedActivation) == 0
+        } ?? false
+        if !requested {
+            guard shouldContinue(), let window = validCachedWindow(for: target) ?? locateWindow(for: target, in: app, record: record),
+                  shouldContinue(), AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success else { return failed }
+        }
+
+        // A Space transition is asynchronous. Wait off the main thread for the
+        // exact window to appear before raising it. A new selection cancels this wait.
+        let deadline = ProcessInfo.processInfo.systemUptime + 1.5
+        var reachedTargetSpace = false
+        repeat {
+            guard shouldContinue(), !target.app.isTerminated else { return failed }
+            if isOnScreen(record) {
+                reachedTargetSpace = true
+                let window = locateWindow(for: target, in: app, record: record) ?? validCachedWindow(for: target)
+                guard shouldContinue() else { return failed }
+                if let window {
+                    let (focused, raised) = focus(window, in: app)
+                    return WindowFocusResult(activated: true, raiseStatus: raised.rawValue,
+                                             focusedStatus: focused.rawValue, reachedTargetSpace: true)
                 }
-                if matches.count == 1 { window = matches[0] }
+            }
+            Thread.sleep(forTimeInterval: 0.03)
+        } while ProcessInfo.processInfo.systemUptime < deadline
+        return WindowFocusResult(activated: reachedTargetSpace, raiseStatus: nil, focusedStatus: nil,
+                                 reachedTargetSpace: reachedTargetSpace)
+    }
+
+    private static func activate(_ app: NSRunningApplication, unhide: Bool = true) -> Bool {
+        if unhide { app.unhide() }
+        if #available(macOS 14.0, *) { return app.activate() }
+        return app.activate(options: [.activateIgnoringOtherApps])
+    }
+
+    private static func focus(_ window: AXUIElement, in app: AXUIElement) -> (AXError, AXError) {
+        AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        let focused = AXUIElementSetAttributeValue(app, kAXFocusedWindowAttribute as CFString, window)
+        let raised = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        return (focused, raised)
+    }
+
+    private static func validCachedWindow(for target: SwitchTarget) -> AXUIElement? {
+        guard let window = target.window else { return nil }
+        if let wantedID = target.windowID, let actualID = identifier(window) {
+            return actualID == wantedID ? window : nil
+        }
+        let role: String? = attribute(window, kAXRoleAttribute)
+        return role == kAXWindowRole ? window : nil
+    }
+
+    static func activationRecord(for target: SwitchTarget) -> WindowRecord? {
+        guard let id = target.windowID else { return nil }
+        // The per-ID description API can return an empty array for live
+        // windows. Use the all-Spaces inventory that supplied the target.
+        return records(appPIDs: [target.app.processIdentifier], checkSpaces: false).first { $0.id == id }
+    }
+
+    private static func isOnScreen(_ record: WindowRecord) -> Bool {
+        let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, record.id) as? [[String: Any]] ?? []
+        return info.contains { entry in
+            entry[kCGWindowNumber as String] as? CGWindowID == record.id
+                && entry[kCGWindowOwnerPID as String] as? pid_t == record.pid
+                && entry[kCGWindowIsOnscreen as String] as? Bool == true
+        }
+    }
+
+    private static func locateWindow(for target: SwitchTarget, in app: AXUIElement, record: WindowRecord?,
+                                     ignoring stale: AXUIElement? = nil) -> AXUIElement? {
+        guard let id = target.windowID else { return nil }
+        if let focused: AXUIElement = attribute(app, kAXFocusedWindowAttribute), identifier(focused) == id,
+           stale.map({ !CFEqual($0, focused) }) ?? true { return focused }
+        let windows: [AXUIElement] = attribute(app, kAXWindowsAttribute) ?? []
+        var unknown: Set<AXUIElement> = []
+        for window in windows {
+            if let stale, CFEqual(window, stale) { continue }
+            if let candidateID = identifier(window) {
+                if candidateID == id { return window }
+            } else {
+                unknown.insert(window)
             }
         }
-        target.app.unhide()
-        if let window { AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
-        let activated = target.app.activate(options: [.activateIgnoringOtherApps])
-        if let window {
-            AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
-            let focus = AXUIElementSetAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, window)
-            let raise = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-            return WindowFocusResult(activated: activated, raiseStatus: raise.rawValue, focusedStatus: focus.rawValue)
+        guard !unknown.isEmpty, let record else { return nil }
+        let rect = record.bounds
+        let title = record.title
+        let pid = target.app.processIdentifier
+        guard !records(appPIDs: [pid], checkSpaces: false).contains(where: {
+            $0.id != id && WindowMatching.sameBounds(rect, $0.bounds) && WindowMatching.compatibleTitles(title, $0.title)
+        }) else { return nil }
+        let matching = unknown.filter { window in
+            guard WindowMatching.sameBounds(rect, bounds(window)) else { return false }
+            let role: String? = attribute(window, kAXRoleAttribute)
+            let subrole: String? = attribute(window, kAXSubroleAttribute)
+            guard role == kAXWindowRole, subrole == nil || subrole == kAXStandardWindowSubrole else { return false }
+            let candidateTitle: String = attribute(window, kAXTitleAttribute) ?? ""
+            return WindowMatching.compatibleTitles(title, candidateTitle)
         }
-        return WindowFocusResult(activated: activated, raiseStatus: nil, focusedStatus: nil)
+        return matching.count == 1 ? matching.first : nil
     }
 }

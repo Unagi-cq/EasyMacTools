@@ -53,28 +53,78 @@ func speed(_ bytes: Double?) -> String {
 struct MenuLabel: View {
     @ObservedObject var monitor: SystemMonitor
     @ObservedObject var preferences: Preferences
+
+    private var modules: [MonitorModule] { preferences.showMenuMetrics ? preferences.menuModules : [] }
+    private var design: Font.Design { preferences.monospaced ? .monospaced : .default }
+    private var cpu: String { percent(monitor.cpu, decimals: 1) }
+    private var usedMemory: String { monitor.memory.map { gib($0.used) } ?? "—" }
+    private var totalMemory: String { monitor.memory.map { gib($0.total) } ?? "—" }
+    private var battery: String { percent(monitor.battery?.fraction) }
+    private var upload: String { speed(monitor.network?.upload) }
+    private var download: String { speed(monitor.network?.download) }
+
     var body: some View {
-        HStack(spacing: preferences.compact ? 5 : 9) {
-            if preferences.showMenuMetrics && !preferences.menuModules.isEmpty {
-                ForEach(preferences.menuModules) { module in
-                    HStack(spacing: 3) {
-                        if preferences.showIcons { Image(systemName: module.symbol) }
-                        Text(label(module))
-                    }
-                }
-            } else {
+        HStack(spacing: preferences.compact ? 10 : 14) {
+            if modules.isEmpty {
                 Image(systemName: "waveform.path.ecg")
+            } else {
+                ForEach(modules) { module in metric(module) }
             }
         }
-        .font(.system(size: 11, weight: .medium, design: preferences.monospaced ? .monospaced : .default))
-        .accessibilityLabel(AppInfo.name + " " + preferences.menuModules.map { label($0) }.joined(separator: "，"))
+        .font(.system(size: preferences.compact ? 11.5 : 12.5, weight: .medium, design: design))
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: ([AppInfo.name] + modules.map(accessibleMetric)).joined(separator: "，")))
     }
-    private func label(_ module: MonitorModule) -> String {
+
+    private func metric(_ module: MonitorModule) -> some View {
+        HStack(spacing: preferences.compact ? 5 : 7) {
+            if preferences.showIcons {
+                Image(systemName: symbol(for: module))
+                    .font(.system(size: preferences.compact ? 11 : 12, weight: .semibold))
+            }
+            let showName = !preferences.showIcons || !preferences.compact
+            switch module {
+            case .cpu:
+                Text(showName ? "CPU \(cpu)" : cpu)
+            case .memory:
+                if showName { Text("MEM") }
+                stacked(usedMemory, totalMemory)
+            case .battery:
+                Text(showName ? "BAT \(battery)" : battery)
+            case .network:
+                stacked(preferences.showIcons ? upload : "↑ \(upload)",
+                        preferences.showIcons ? download : "↓ \(download)")
+            }
+        }
+    }
+
+    private func stacked(_ top: String, _ bottom: String) -> some View {
+        VStack(alignment: .leading, spacing: -1) {
+            Text(top)
+            Text(bottom)
+        }
+        .font(.system(size: 9, weight: .medium, design: design))
+    }
+
+    private func symbol(for module: MonitorModule) -> String {
+        guard module == .battery, let battery = monitor.battery, let fraction = battery.fraction else { return module.symbol }
+        if battery.charging { return "battery.100percent.bolt" }
+        switch fraction {
+        case ..<0.125: return "battery.0percent"
+        case ..<0.375: return "battery.25percent"
+        case ..<0.625: return "battery.50percent"
+        case ..<0.875: return "battery.75percent"
+        default: return "battery.100percent"
+        }
+    }
+
+    private func accessibleMetric(_ module: MonitorModule) -> String {
         switch module {
-        case .cpu: return (preferences.showIcons && preferences.compact ? "" : "CPU ") + percent(monitor.cpu)
-        case .memory: return (preferences.showIcons && preferences.compact ? "" : "MEM ") + percent(monitor.memory?.utilization)
-        case .battery: return (preferences.showIcons && preferences.compact ? "" : "BAT ") + percent(monitor.battery?.fraction)
-        case .network: return "↑\(speed(monitor.network?.upload)) ↓\(speed(monitor.network?.download))"
+        case .cpu: return "CPU 使用率 \(cpu)"
+        case .memory: return "内存已用 \(usedMemory)，总计 \(totalMemory)"
+        case .battery: return "电池 \(battery)"
+        case .network: return "上传 \(upload)，下载 \(download)"
         }
     }
 }
@@ -102,7 +152,7 @@ struct Dashboard: View {
             }
         }
         .fixedSize(horizontal: true, vertical: true)
-        .onAppear { switcher.refreshPermissions() }
+        .onAppear { switcher.checkPermissions() }
     }
 
     private var dashboardContent: some View {
@@ -147,7 +197,7 @@ struct Dashboard: View {
                 }
                 Toggle("", isOn: Binding(get: { switcher.enabled }, set: { switcher.setEnabled($0) }))
                     .labelsHidden().toggleStyle(.switch).controlSize(.mini)
-                Button { openSettings() } label: { Image(systemName: "chevron.right") }
+                Button { openSettings(page: .switcher) } label: { Image(systemName: "chevron.right") }
                     .buttonStyle(.borderless).help("窗口切换器设置")
             }
             .padding(preferences.compact ? 8 : 10)
@@ -164,8 +214,8 @@ struct Dashboard: View {
         .padding(preferences.compact ? 10 : 14).frame(width: 360)
     }
 
-    private func openSettings() {
-        SettingsWindow.shared.show(preferences: preferences, switcher: switcher)
+    private func openSettings(page: SettingsView.Page? = nil) {
+        SettingsWindow.shared.show(preferences: preferences, switcher: switcher, page: page)
     }
     private var cpuCard: some View {
         card(.cpu, color: .teal) {

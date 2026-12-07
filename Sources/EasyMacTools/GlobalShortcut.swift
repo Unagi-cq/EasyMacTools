@@ -140,7 +140,6 @@ final class GlobalShortcut {
         }
     }
     private(set) var requiresVerification = false
-    private(set) var conflict = false
 
     private var otherSwitchers: [String] {
         NSWorkspace.shared.runningApplications.filter { app in
@@ -162,7 +161,6 @@ final class GlobalShortcut {
     func start() -> Bool {
         if isRegistered { return true }
         if lease != nil { stop() }
-        conflict = false
         requiresVerification = false
         repairCount = 0
         var events = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
@@ -207,13 +205,12 @@ final class GlobalShortcut {
                 detail = "共享快捷键已注册：30 秒内按 Cmd+Tab 验证"
                 return true
             }
-            stop(); conflict = true
+            stop()
             detail = "Cmd+Tab 注册失败 (\(sharedStatus)) · 已恢复原生切换器"
             return false
         }
         stop()
-        conflict = exclusiveStatus == OSStatus(eventHotKeyExistsErr)
-        let hint = competitors.isEmpty ? "可能有其他程序占用，请解除绑定后重新检测" : "请先退出或解除绑定：" + competitors.joined(separator: "、")
+        let hint = competitors.isEmpty ? "可能有其他程序占用，解除绑定后可重试快捷键" : "请先退出或解除绑定：" + competitors.joined(separator: "、")
         detail = "Cmd+Tab 注册失败 (\(exclusiveStatus)) · " + hint
         return false
     }
