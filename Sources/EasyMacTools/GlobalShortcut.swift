@@ -267,7 +267,16 @@ final class GlobalShortcut {
             return false
         }
         stop()
-        let hint = competitors.isEmpty ? "可能有其他程序占用，解除绑定后可重试快捷键" : "请先退出或解除绑定：" + competitors.joined(separator: "、")
+        let optionOnly = modifiers & ~UInt32(shiftKey) == UInt32(optionKey)
+        let hint: String
+        if exclusiveStatus != OSStatus(eventHotKeyExistsErr), optionOnly {
+            // Some macOS releases refuse Option-only global hotkeys outright.
+            hint = "当前系统不允许只用 Option 的全局快捷键，请点“自定义”换一个组合（例如 Ctrl+Option+Tab）"
+        } else if competitors.isEmpty {
+            hint = "可能有其他程序占用，解除绑定后可重试快捷键"
+        } else {
+            hint = "请先退出或解除绑定：" + competitors.joined(separator: "、")
+        }
         detail = "\(shortcutName) 注册失败 (\(exclusiveStatus)) · " + hint
         return false
     }
