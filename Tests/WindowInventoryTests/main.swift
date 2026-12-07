@@ -9,11 +9,11 @@ let records = WindowCatalog.records()
 let inventory = WindowCatalog.collect(apps: apps, frontPID: nil)
 let quick = WindowCatalog.quickTargets(apps: apps, cached: inventory.targets, frontPID: nil,
                                        excludedWindowIDs: inventory.excludedWindowIDs,
-                                       minimizedWindowIDs: inventory.minimizedWindowIDs)
+                                       minimizedWindowIDs: inventory.minimizedWindowIDs, cgFallbackPIDs: inventory.cgFallbackPIDs)
 let allIDs = Set(records.map(\.id))
 precondition(WindowCatalog.quickTargets(apps: apps, cached: [], frontPID: nil, excludedWindowIDs: allIDs).isEmpty)
 for app in apps {
-    let expected = Set(records.filter { $0.pid == app.processIdentifier && $0.isNormalCandidate && !inventory.excludedWindowIDs.contains($0.id) }.map(\.id))
+    let expected = Set(records.filter { $0.pid == app.processIdentifier && $0.allowsUnmatched(axEnumerationComplete: !inventory.cgFallbackPIDs.contains(app.processIdentifier)) && !inventory.excludedWindowIDs.contains($0.id) }.map(\.id))
     for targets in [quick, inventory.targets] {
         let actual = targets.filter { $0.app.processIdentifier == app.processIdentifier }
         precondition(expected.isSubset(of: Set(actual.compactMap(\.windowID))))

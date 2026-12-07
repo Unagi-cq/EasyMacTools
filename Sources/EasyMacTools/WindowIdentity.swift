@@ -18,7 +18,18 @@ struct WindowRecord {
     }
     var isNormalCandidate: Bool {
         bounds.width >= 120 && bounds.height >= 80
-            && (onScreen || !title.isEmpty || (needsSpaceLookup && hasSpace))
+            && (onScreen || (otherSpace == true && (!title.isEmpty || needsSpaceLookup)))
+    }
+
+    // Space membership alone is not proof of a real off-screen window: backing
+    // surfaces and toolbars often belong to the active Space as well.
+    func allowsUnmatched(axEnumerationComplete: Bool) -> Bool {
+        isNormalCandidate && (!axEnumerationComplete || otherSpace == true)
+    }
+
+    mutating func markCachedOtherSpace() {
+        hasSpace = true
+        otherSpace = true
     }
 
     mutating func updateSpaces(_ memberships: [UInt64], current: Set<UInt64>?) {

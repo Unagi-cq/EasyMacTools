@@ -13,6 +13,7 @@ precondition(many.scrolls && many.columnCount * many.rowCount >= 75)
 precondition(many.panelSize.width <= display.width && many.panelSize.height <= display.height)
 print("PASS: all eight windows fit at each card size, and larger inventories retain scrollable rows")
 import CoreGraphics
+import Carbon
 
 func cpuUsesDeltaNotLifetime() {
     let start = CPUTicks(user: 100, system: 100, idle: 800, nice: 0)
@@ -39,19 +40,19 @@ func memoryClampedAndNoUnderflow() {
               compressedPages: 1, pageSize: 1, physicalMemory: 100).used == 100)
 }
 
-func selectionWrapAndReverse() {
+func selectionWrap() {
     var selection = SwitcherSelection()
-    selection.begin(count: 3, reverse: false)
+    selection.begin(count: 3)
     precondition(selection.index == 1)
-    selection.cycle(count: 3, reverse: false)
+    selection.cycle(count: 3)
     precondition(selection.index == 2)
-    selection.cycle(count: 3, reverse: false)
+    selection.cycle(count: 3)
     precondition(selection.index == 0)
-    selection.cycle(count: 3, reverse: true)
-    precondition(selection.index == 2)
-    selection.begin(count: 4, reverse: true)
-    precondition(selection.index == 3)
-    selection.begin(count: 1, reverse: true)
+    selection.cycle(count: 3)
+    precondition(selection.index == 1)
+    selection.begin(count: 1)
+    precondition(selection.index == 0)
+    selection.cycle(count: 1)
     precondition(selection.index == 0)
 }
 
@@ -59,7 +60,35 @@ cpuUsesDeltaNotLifetime()
 cpuCounterWrap()
 memoryEstimate()
 memoryClampedAndNoUnderflow()
-selectionWrapAndReverse()
+selectionWrap()
+var verifiedSelection = SwitcherSelection()
+verifiedSelection.begin(count: 4, verified: [true, false, true, true])
+precondition(verifiedSelection.index == 2)
+verifiedSelection.begin(count: 3, verified: [true, false, false])
+precondition(verifiedSelection.index == 1)
+verifiedSelection.begin(count: 3, verified: [true])
+precondition(verifiedSelection.index == 1)
+verifiedSelection.begin(count: 3)
+precondition(verifiedSelection.index == 1)
+
+let shortcutDomain = "com.unagi.easymactools.shortcut-test.\(UUID().uuidString)"
+let shortcutDefaults = UserDefaults(suiteName: shortcutDomain)!
+let defaultChord = ShortcutFormat.load(defaults: shortcutDefaults)
+precondition(defaultChord.keyCode == UInt32(kVK_Tab) && defaultChord.modifiers == UInt32(optionKey))
+precondition(ShortcutFormat.keyCaps(keyCode: defaultChord.keyCode, modifiers: defaultChord.modifiers) == ["左 Alt ⌥", "Tab"])
+precondition(!ShortcutFormat.needsNativeTakeover(keyCode: defaultChord.keyCode, modifiers: defaultChord.modifiers))
+shortcutDefaults.set(1, forKey: "switcherShortcutVersion")
+shortcutDefaults.set(Int(cmdKey), forKey: "switcherModifiers")
+shortcutDefaults.set(Int(kVK_Tab), forKey: "switcherKeyCode")
+precondition(ShortcutFormat.load(defaults: shortcutDefaults).modifiers == UInt32(optionKey))
+shortcutDefaults.set(Int(cmdKey), forKey: "switcherModifiers")
+precondition(ShortcutFormat.load(defaults: shortcutDefaults).modifiers == UInt32(cmdKey))
+shortcutDefaults.set(1, forKey: "switcherShortcutVersion")
+shortcutDefaults.set(Int(kVK_ANSI_K), forKey: "switcherKeyCode")
+precondition(ShortcutFormat.load(defaults: shortcutDefaults).keyCode == UInt32(kVK_ANSI_K))
+precondition(ShortcutFormat.load(defaults: shortcutDefaults).modifiers == UInt32(cmdKey))
+shortcutDefaults.removePersistentDomain(forName: shortcutDomain)
+print("PASS: Left Alt+Tab default, old default migration, custom chords and forward-only selection")
 var gate = ModifierReleaseGate()
 precondition(!gate.observe(commandDown: false))
 precondition(!gate.observe(commandDown: true))
@@ -83,18 +112,18 @@ precondition(!SwitcherAccessPolicy(enabled: false, registered: true, accessibili
 print("PASS: 8 logic tests (including AX true->false across consecutive shortcuts)")
 
 var refreshedSelection = SwitcherSelection()
-refreshedSelection.begin(count: 3, reverse: false)
+refreshedSelection.begin(count: 3)
 let previousRevision = refreshedSelection.revision
 precondition(refreshedSelection.reconcile(previous: ["first", "selected", "third"],
                                           fresh: ["third", "selected", "new AX window"]) == ["selected", "third", "new AX window"])
 precondition(refreshedSelection.index == 0 && refreshedSelection.revision == previousRevision)
 precondition(refreshedSelection.reconcile(previous: ["selected", "third", "new AX window"],
                                           fresh: ["third", "new AX window"]) == nil)
-refreshedSelection.begin(count: 0, reverse: true)
+refreshedSelection.begin(count: 0)
 let latestRevision = refreshedSelection.revision
 precondition(latestRevision != previousRevision)
 precondition(refreshedSelection.reconcile(previous: [], fresh: ["first", "second", "last"]) == ["first", "second", "last"])
-precondition(refreshedSelection.index == 2)
+precondition(refreshedSelection.index == 1)
 refreshedSelection.invalidate()
 precondition(refreshedSelection.revision != latestRevision)
 print("PASS: latest windows preserve selection, remove stale rows, and invalidate older session revisions")
@@ -121,7 +150,7 @@ precondition((chromeWindows + chromeHelpers).filter(\.isNormalCandidate).map(\.i
 let titlelessWindow = WindowRecord(id: 206, pid: 42, title: "", bounds: chromeRect, onScreen: false, rank: 5, hasSpace: true)
 var toolbarInSpace = chromeHelpers[0]
 toolbarInSpace.hasSpace = true
-precondition(titlelessWindow.needsSpaceLookup && titlelessWindow.isNormalCandidate)
+precondition(titlelessWindow.needsSpaceLookup && !titlelessWindow.isNormalCandidate)
 precondition(!toolbarInSpace.isNormalCandidate)
 precondition(chromeHelpers[4].needsSpaceLookup && !chromeHelpers[4].isNormalCandidate)
 precondition(chromeWindows.allSatisfy { !$0.needsSpaceLookup })
@@ -129,9 +158,9 @@ var secondDesktop = titlelessWindow
 secondDesktop.updateSpaces([3], current: [1, 2])
 precondition(secondDesktop.isNormalCandidate && secondDesktop.otherSpace == true)
 secondDesktop.updateSpaces([2, 3], current: [1, 2])
-precondition(secondDesktop.isNormalCandidate && secondDesktop.otherSpace == false)
+precondition(!secondDesktop.isNormalCandidate && secondDesktop.otherSpace == false)
 secondDesktop.updateSpaces([3], current: nil)
-precondition(secondDesktop.isNormalCandidate && secondDesktop.otherSpace == nil)
+precondition(!secondDesktop.isNormalCandidate && secondDesktop.otherSpace == nil)
 secondDesktop.updateSpaces([], current: [1, 2])
 precondition(!secondDesktop.isNormalCandidate && secondDesktop.otherSpace == nil)
 precondition(WindowMatching.match(id: 101, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: [])?.id == 101)
@@ -139,8 +168,21 @@ precondition(WindowMatching.match(id: 102, title: "新标签页", bounds: chrome
 precondition(WindowMatching.match(id: 101, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: [101]) == nil)
 precondition(WindowMatching.match(id: nil, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: []) == nil)
 precondition(WindowMatching.match(id: nil, title: "新标签页", bounds: chromeRect, records: chromeWindows, used: [101])?.id == 102)
-let movedChrome = WindowRecord(id: 103, pid: 42, title: "另一个窗口", bounds: chromeRect.offsetBy(dx: 300, dy: 100), onScreen: false, rank: 2)
+var movedChrome = WindowRecord(id: 103, pid: 42, title: "另一个窗口", bounds: chromeRect.offsetBy(dx: 300, dy: 100), onScreen: false, rank: 2)
+movedChrome.updateSpaces([3], current: [1, 2])
 precondition(movedChrome.isNormalCandidate) // A real window on another Space must not disappear.
+precondition(movedChrome.allowsUnmatched(axEnumerationComplete: true))
+// Successful AX scans must never duplicate a window by merging unrecognized
+// onscreen helper CG surfaces; two separately confirmed AX IDs still survive.
+let helperOverlay = WindowRecord(id: 207, pid: 42, title: "", bounds: chromeRect, onScreen: true, rank: 6)
+precondition(helperOverlay.allowsUnmatched(axEnumerationComplete: false))
+precondition(!helperOverlay.allowsUnmatched(axEnumerationComplete: true))
+var staleNamedWindow = WindowRecord(id: 208, pid: 42, title: "WeChat", bounds: chromeRect, onScreen: false, rank: 7)
+staleNamedWindow.updateSpaces([1], current: [1])
+precondition(!staleNamedWindow.allowsUnmatched(axEnumerationComplete: false))
+precondition(!staleNamedWindow.allowsUnmatched(axEnumerationComplete: true))
+precondition(chromeWindows.allSatisfy { !$0.allowsUnmatched(axEnumerationComplete: true) })
+print("PASS: unverified CG helpers and offscreen current-Space records excluded, confirmed cross-Space windows retained")
 precondition(WindowMatching.match(id: nil, title: "", bounds: movedChrome.bounds, records: chromeWindows + [movedChrome], used: [])?.id == 103)
 precondition(WindowMatching.match(id: nil, title: "另一个窗口", bounds: nil, records: [movedChrome], used: [])?.id == 103)
 precondition(WindowMatching.match(id: 999, title: "另一个窗口", bounds: movedChrome.bounds, records: [movedChrome], used: []) == nil)

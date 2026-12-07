@@ -38,6 +38,7 @@ struct SettingsView: View {
     @State private var loginStatus = SMAppService.mainApp.status
     @State private var loginError = ""
     @State private var relaunchError = ""
+    @State private var diagnosticsExpanded = false
 
     enum Page: String, CaseIterable, Identifiable {
         case general, display, modules, switcher
@@ -100,6 +101,11 @@ struct SettingsView: View {
         }
         .onChange(of: page) { newPage in
             if newPage == .switcher { switcher.checkPermissions() }
+            else if switcher.isRecordingShortcut { switcher.endShortcutRecording() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
+            if (notification.object as? NSWindow)?.title == "EasyMacTools · 偏好设置",
+               switcher.isRecordingShortcut { switcher.endShortcutRecording() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshLogin()
@@ -209,95 +215,106 @@ struct SettingsView: View {
 
     private var switcherSettings: some View {
         VStack(alignment: .leading, spacing: 18) {
-            section("Command + Tab", subtitle: "Windows 风格的窗口级切换；关闭后恢复 macOS 原生快捷键。") {
+            section("窗口切换器") {
                 Toggle("启用窗口切换器", isOn: Binding(get: { switcher.enabled }, set: { switcher.setEnabled($0) }))
-                if switcher.enabled {
-                    statusRow("快捷键", switcher.listenerDetail, color: switcher.listening ? .green : .orange)
-                    if !switcher.listening {
-                        Button("重试快捷键") { switcher.retryShortcut() }
+                if switcher.enabled && !switcher.listening && !switcher.isRecordingShortcut {
+                    HStack {
+                        Text(switcher.listenerDetail).font(.caption).foregroundStyle(.orange)
+                        Spacer()
+                        Button("重试") { switcher.retryShortcut() }
                     }
                 }
-                Text("连续按 Tab 选择窗口，Shift 反向，松开 Command 或 Enter 确认，Esc 取消。请避免与 AltTab 等软件冲突。")
-                    .font(.caption).foregroundStyle(.secondary)
+                Divider()
+                HStack(spacing: 8) {
+                    Text("切换快捷键")
+                    Spacer()
+                    ForEach(Array(ShortcutFormat.keyCaps(keyCode: switcher.shortcutKeyCode,
+                                                        modifiers: switcher.shortcutModifiers).enumerated()), id: \.offset) { index, key in
+                        if index > 0 { Text("+").foregroundStyle(.secondary) }
+                        Text(key)
+                            .font(.system(.body, design: .monospaced).weight(.medium))
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.16)))
+                    }
+                }
+                HStack {
+                    Text(switcher.isRecordingShortcut ? "按下组合键，Esc 取消" : "连续按键循环，松开修饰键确认")
+                        .font(.caption).foregroundStyle(switcher.isRecordingShortcut ? Color.orange : Color.secondary)
+                    Spacer()
+                    Button(switcher.isRecordingShortcut ? "取消" : "自定义") {
+                        if switcher.isRecordingShortcut { switcher.endShortcutRecording() }
+                        else { switcher.beginShortcutRecording() }
+                    }
+                    Button("恢复默认") {
+                        switcher.setShortcut(keyCode: ShortcutFormat.defaultKeyCode, modifiers: ShortcutFormat.defaultModifiers)
+                    }
+                    .disabled(!switcher.isRecordingShortcut && ShortcutFormat.isLeftOptionTab(keyCode: switcher.shortcutKeyCode, modifiers: switcher.shortcutModifiers))
+                }
             }
-            section("窗口范围", subtitle: "保留同一应用和其他桌面的正常窗口，过滤隐藏工具条、内部辅助窗口及没有窗口的应用。") {
+            section("窗口范围与外观") {
                 Toggle("显示最小化窗口", isOn: Binding(get: { switcher.showMinimizedWindows }, set: { switcher.setShowMinimizedWindows($0) }))
-                Text("最小化窗口需要辅助功能识别；切换到该窗口时会自动恢复。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            section("窗口外观", subtitle: "窗口自动换行。超出屏幕时可以滚动查看其余窗口。") {
-                Picker("卡片尺寸", selection: Binding(get: { switcher.cardSize }, set: { switcher.setCardSize($0) })) {
-                    ForEach(SwitcherCardSize.allCases) { size in
-                        Text(size.title).tag(size)
-                    }
-                }
-                .pickerStyle(.segmented)
                 Toggle("显示窗口画面预览", isOn: Binding(get: { switcher.previewsEnabled }, set: { switcher.setPreviewsEnabled($0) }))
+                Picker("卡片尺寸", selection: Binding(get: { switcher.cardSize }, set: { switcher.setCardSize($0) })) {
+                    ForEach(SwitcherCardSize.allCases) { size in Text(size.title).tag(size) }
+                }.pickerStyle(.segmented)
             }
             permissions
-            section("诊断") {
-                statusRow("输入监控", switcher.inputMonitoring ? "已授权" : "未单独授权（非必需）", color: .secondary)
-                Text(switcher.windowInventoryDetail).font(.caption).foregroundStyle(.secondary)
-                if let last = switcher.lastShortcut {
-                    Text("已收到 Cmd+Tab：\(switcher.shortcutCount) 次 · \(last.formatted(date: .omitted, time: .standard))")
-                } else { Text("尚未收到 Cmd+Tab") }
-                if switcher.repairCount > 0 { Text("已恢复接管 \(switcher.repairCount) 次") }
-                if !switcher.lastSwitchResult.isEmpty { Text(switcher.lastSwitchResult) }
-                Button("诊断日志") {
-                    ShortcutTrace.flush()
-                    NSWorkspace.shared.activateFileViewerSelecting([ShortcutTrace.url])
-                }
+            DisclosureGroup("高级诊断", isExpanded: $diagnosticsExpanded) {
+                VStack(alignment: .leading, spacing: 10) {
+                    statusRow("快捷键", switcher.listenerDetail, color: switcher.listening ? .green : .secondary)
+                    statusRow("输入监控", switcher.inputMonitoring ? "已授权" : "未单独授权", color: .secondary)
+                    Text(switcher.windowInventoryDetail)
+                    if let last = switcher.lastShortcut {
+                        Text("已收到快捷键：\(switcher.shortcutCount) 次 · \(last.formatted(date: .omitted, time: .standard))")
+                    }
+                    if switcher.repairCount > 0 { Text("已恢复接管 \(switcher.repairCount) 次") }
+                    if !switcher.lastSwitchResult.isEmpty { Text(switcher.lastSwitchResult) }
+                    WindowPreviewPermissionStatus(store: switcher.previews)
+                    Text(switcher.applicationPath).font(.caption.monospaced()).textSelection(.enabled)
+                    if !switcher.trusted || !switcher.screenRecording {
+                        Text("若授权未生效，请在系统设置移除旧条目，添加当前 App 后重启。")
+                    }
+                    HStack {
+                        Button("定位 App") { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
+                        Button("诊断日志") {
+                            ShortcutTrace.flush()
+                            NSWorkspace.shared.activateFileViewerSelecting([ShortcutTrace.url])
+                        }
+                    }
+                }.font(.caption).foregroundStyle(.secondary).padding(.top, 8)
             }
         }
     }
 
     private var permissions: some View {
-        section("系统权限与授权", subtitle: "以下状态由 macOS 检测，适用于当前运行的 EasyMacTools。") {
-            permissionStatus("辅助功能", granted: switcher.trusted)
-            Text("用于精确聚焦到同一应用的不同窗口，以及识别和恢复最小化窗口。")
-                .font(.caption).foregroundStyle(.secondary)
+        section("系统权限") {
             HStack {
-                Button("打开辅助功能设置") { switcher.openAccessibilitySettings() }
-                if !switcher.trusted {
-                    Button("申请辅助功能权限") { switcher.requestAccessibility() }
-                }
+                Text("辅助功能")
+                Spacer()
+                Text(switcher.trusted ? "已授权" : "未授权").foregroundStyle(switcher.trusted ? Color.green : Color.orange)
+                Button("设置") { switcher.openAccessibilitySettings() }
+                if !switcher.trusted { Button("授权") { switcher.requestAccessibility() } }
             }
-            Divider()
-            permissionStatus("屏幕录制", granted: switcher.screenRecording)
-            Text("用于生成窗口预览。画面仅在切换期间保存在内存中，无音频采集。")
-                .font(.caption).foregroundStyle(.secondary)
             HStack {
-                Button("打开屏幕录制设置") { switcher.openScreenRecordingSettings() }
-                if !switcher.screenRecording {
-                    Button("申请屏幕录制权限") { switcher.requestScreenRecording() }
-                }
+                Text("屏幕录制")
+                Spacer()
+                Text(switcher.screenRecording ? "已授权" : "未授权").foregroundStyle(switcher.screenRecording ? Color.green : Color.orange)
+                Button("设置") { switcher.openScreenRecordingSettings() }
+                if !switcher.screenRecording { Button("授权") { switcher.requestScreenRecording() } }
             }
-            WindowPreviewPermissionStatus(store: switcher.previews)
-            Divider()
-            Text(switcher.applicationPath).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-            if !switcher.trusted || !switcher.screenRecording {
-                if AppInfo.isAdHocSigned {
-                    Text("此版本使用临时签名。重新构建后，系统可能保留旧版本的同名条目，当前版本需要重新授权。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Text("在系统设置中开启当前 App 的开关。如果旧版的同名条目已开启但权限未生效，请移除该条目，用「+」按上方路径添加当前 App 并开启。随后重启 EasyMacTools。")
+            if !switcher.trusted || (switcher.previewsEnabled && !switcher.screenRecording) {
+                Text("辅助功能用于精确切换窗口；屏幕录制用于窗口预览。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             HStack {
-                Button("定位当前 App") { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
-                Button("重新检测权限") { switcher.checkPermissions() }
+                Button("重新检测") { switcher.checkPermissions() }
                 if Bundle.main.bundleURL.pathExtension == "app" {
-                    Button("重启 EasyMacTools") { relaunch() }
+                    Button("重启应用") { relaunch() }
                 }
             }
-            if !relaunchError.isEmpty {
-                Text(relaunchError).font(.caption).foregroundStyle(.orange)
-            }
+            if !relaunchError.isEmpty { Text(relaunchError).font(.caption).foregroundStyle(.orange) }
         }
-    }
-
-    private func permissionStatus(_ title: String, granted: Bool) -> some View {
-        statusRow(title, granted ? "已生效" : "当前 App 未获准", color: granted ? .green : .orange)
     }
 
     private func relaunch() {
