@@ -5,7 +5,9 @@ import ServiceManagement
 final class SettingsWindow: ObservableObject {
     static let shared = SettingsWindow()
     @Published var page = SettingsView.Page.general
-    private var window: NSWindow?
+    private(set) var window: NSWindow?
+
+    func close() { window?.close() }
 
     func show(preferences: Preferences, switcher: WindowSwitcher, page requestedPage: SettingsView.Page? = nil) {
         if let requestedPage { page = requestedPage }
@@ -92,7 +94,7 @@ struct SettingsView: View {
             HStack {
                 Text("更改自动保存").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("关闭") { NSApp.keyWindow?.close() }.keyboardShortcut(.cancelAction)
+                Button("关闭") { navigation.close() }.keyboardShortcut(.cancelAction)
             }.padding(.horizontal, 20).padding(.vertical, 12)
         }
         .onAppear {
@@ -104,7 +106,7 @@ struct SettingsView: View {
             else if switcher.isRecordingShortcut { switcher.endShortcutRecording() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
-            if (notification.object as? NSWindow)?.title == "EasyMacTools · 偏好设置",
+            if let closing = notification.object as? NSWindow, closing === navigation.window,
                switcher.isRecordingShortcut { switcher.endShortcutRecording() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -239,7 +241,7 @@ struct SettingsView: View {
                     }
                 }
                 HStack {
-                    Text(switcher.isRecordingShortcut ? "按下组合键，Esc 取消" : "连续按键循环，松开修饰键确认")
+                    Text(switcher.isRecordingShortcut ? "按下组合键，Esc 取消（15 秒内有效）" : "连续按键循环，松开修饰键确认")
                         .font(.caption).foregroundStyle(switcher.isRecordingShortcut ? Color.orange : Color.secondary)
                     Spacer()
                     Button(switcher.isRecordingShortcut ? "取消" : "自定义") {

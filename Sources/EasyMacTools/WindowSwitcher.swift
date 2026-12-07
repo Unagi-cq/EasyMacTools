@@ -67,6 +67,9 @@ final class WindowSwitcher: ObservableObject {
     private var staleCatalogTimer: Timer?
     private var registrationInProgress = false
     private var recordMonitor: Any?
+    private var recordResignObserver: NSObjectProtocol?
+    private var recordTimeout: DispatchWorkItem?
+    private static let recordingLimit: TimeInterval = 15
     private var panel: NSPanel?
     private let queue = DispatchQueue(label: "com.unagi.easymactools.windows", qos: .userInitiated)
     private let focusQueue: OperationQueue = {
@@ -133,6 +136,8 @@ final class WindowSwitcher: ObservableObject {
         maintenanceTimer?.invalidate()
         pendingFocus?.cancel()
         if let recordMonitor { NSEvent.removeMonitor(recordMonitor) }
+        if let recordResignObserver { NotificationCenter.default.removeObserver(recordResignObserver) }
+        recordTimeout?.cancel()
         if let quitObserver { NotificationCenter.default.removeObserver(quitObserver) }
         globalShortcut.stop()
     }
@@ -192,14 +197,30 @@ final class WindowSwitcher: ObservableObject {
         // reaches this local monitor instead of opening the switcher.
         if listening { uninstallShortcut(reason: "recording shortcut") }
         recordMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            self?.handleRecordedKey(event)
+            // Only the settings window records. Other windows of this app, such as
+            // the menu-bar panel, keep receiving their keys.
+            guard let self, event.window === SettingsWindow.shared.window else { return event }
+            self.handleRecordedKey(event)
             return nil
         }
+        // Recording must never leave the switcher unregistered. Leaving the app or
+        // waiting too long cancels it and restores the previous shortcut.
+        recordResignObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.endShortcutRecording() }
+        let timeout = DispatchWorkItem { [weak self] in self?.endShortcutRecording() }
+        recordTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.recordingLimit, execute: timeout)
     }
 
     func endShortcutRecording(restart: Bool = true) {
+        guard isRecordingShortcut else { return }
         if let monitor = recordMonitor { NSEvent.removeMonitor(monitor) }
         recordMonitor = nil
+        if let recordResignObserver { NotificationCenter.default.removeObserver(recordResignObserver) }
+        recordResignObserver = nil
+        recordTimeout?.cancel()
+        recordTimeout = nil
         isRecordingShortcut = false
         if restart, enabled { retryShortcut() }
     }
