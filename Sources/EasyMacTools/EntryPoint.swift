@@ -11,6 +11,8 @@ struct EasyMacToolsEntryPoint {
             } else {
                 print("Native shortcut API unavailable")
             }
+        } else if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--diagnose-screenshot" {
+            ScreenshotDiagnostics.run(output: URL(fileURLWithPath: CommandLine.arguments[2]))
         } else {
             EasyMacToolsApp.main()
         }

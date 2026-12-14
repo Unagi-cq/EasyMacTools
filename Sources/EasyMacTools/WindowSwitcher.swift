@@ -259,6 +259,11 @@ final class WindowSwitcher: ObservableObject {
         guard ShortcutFormat.hasPrimaryModifier(carbon) else { return }
         if ShortcutFormat.isLeftOptionTab(keyCode: code, modifiers: carbon), !ShortcutFormat.leftOptionHeld() { return }
         let name = ShortcutFormat.describe(keyCode: code, modifiers: carbon)
+        let screenshots = ScreenshotController.shared
+        if code == screenshots.keyCode, carbon == screenshots.modifiers {
+            recordingNotice = "\(name) 已配置给截图，请换一个组合"
+            return
+        }
         if let reason = ShortcutFormat.reservedReason(keyCode: code, modifiers: carbon) {
             recordingNotice = "\(name) 不可用：\(reason)。请换一个组合"
             return

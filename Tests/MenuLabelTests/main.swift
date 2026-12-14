@@ -84,6 +84,51 @@ import SwiftUI
                 }
             }
         }
+        // Native macOS buttons need an AppKit hosting view: ImageRenderer can
+        // return a correctly sized but entirely transparent bitmap for them.
+        _ = NSApplication.shared
+        let pin = ScreenshotPinnedView.makeView(image: NSImage(size: NSSize(width: 800, height: 8000)))
+        pin.setFrameSize(NSSize(width: 320, height: 240))
+        pin.layoutSubtreeIfNeeded()
+        let clip = pin.contentView
+        let canvas = pin.documentView as! ScreenshotPinnedCanvas
+        clip.scroll(to: CGPoint(x: 120, y: 7200))
+        let anchor = CGPoint(x: 200, y: 7350)
+        canvas.setZoom(2, around: anchor)
+        precondition(clip.bounds.origin == CGPoint(x: 320, y: 14550), "Zoom keeps the pixel under the cursor")
+        canvas.setZoom(1, around: CGPoint(x: 400, y: 14700))
+        precondition(clip.bounds.origin == CGPoint(x: 120, y: 7200), "Zooming back preserves scroll position")
+        let center = clip.bounds.midY
+        canvas.setZoom(1.5)
+        precondition(abs(clip.bounds.midY - center * 1.5) <= 1, "Menu zoom preserves viewport center")
+        canvas.setZoom(0.1)
+        precondition(clip.bounds.minX == 0 && clip.bounds.maxY <= canvas.bounds.height, "Zoom out clamps to document")
+        print("PASS: pinned image mouse and center zoom anchors near bottom and document bounds")
+
+        let screenshots = ScreenshotController(defaults: defaults)
+        func toolbarBitmap<V: View>(_ content: V, size: CGSize) -> NSBitmapImageRep {
+            let host = NSHostingView(rootView: content.environment(\.colorScheme, .light).background(Color.white))
+            let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = host
+            host.setFrameSize(size)
+            host.layoutSubtreeIfNeeded()
+            guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { fatalError("Toolbar bitmap unavailable") }
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let hasText = (0..<bitmap.pixelsHigh).contains { y in
+                (0..<bitmap.pixelsWide).contains { x in
+                    guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                    return pixel.alphaComponent > 0.5 && pixel.redComponent < 0.5 && pixel.greenComponent < 0.5 && pixel.blueComponent < 0.5
+                }
+            }
+            precondition(hasText, "Toolbar rendered no visible controls")
+            window.contentView = nil
+            return bitmap
+        }
+        let actionsBitmap = toolbarBitmap(ScreenshotActions(controller: screenshots), size: CGSize(width: 520, height: 104))
+        try! actionsBitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ".build/screenshot-actions-preview.png"))
+        _ = toolbarBitmap(ScreenshotScrollToolbar(controller: screenshots), size: CGSize(width: 440, height: 104))
+        print("PASS: screenshot action bars render at their expected sizes")
+
         print("PASS: \(cases) menu configurations keep identical image dimensions across short, long and unavailable readings")
 
     }

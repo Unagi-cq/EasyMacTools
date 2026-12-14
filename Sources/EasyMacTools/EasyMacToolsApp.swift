@@ -26,6 +26,7 @@ struct EasyMacToolsApp: App {
         let preferences = Preferences()
         _preferences = StateObject(wrappedValue: preferences)
         _monitor = StateObject(wrappedValue: SystemMonitor(preferences: preferences))
+        DispatchQueue.main.async { ScreenshotController.shared.start() }
     }
 
     var body: some Scene {
@@ -213,6 +214,8 @@ struct Dashboard: View {
     @ObservedObject var switcher: WindowSwitcher
     @ObservedObject var preferences: Preferences
 
+    @ObservedObject private var screenshots = ScreenshotController.shared
+
     // Explicitly measure the intrinsic content height. MenuBarExtra can propose
     // an unspecified vertical size, and a bare ScrollView has no useful ideal height.
     var heightLimit: CGFloat? = nil
@@ -278,6 +281,17 @@ struct Dashboard: View {
                     .labelsHidden().toggleStyle(.switch).controlSize(.mini)
                 Button { openSettings(page: .switcher) } label: { Image(systemName: "chevron.right") }
                     .buttonStyle(.borderless).help("窗口切换器设置")
+            }
+            .padding(preferences.compact ? 8 : 10)
+            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
+            HStack(spacing: 7) {
+                Image(systemName: "viewfinder")
+                Text("区域截图").font(.subheadline.weight(.medium))
+                Spacer()
+                Button(screenshots.shortcutName) { screenshots.begin() }
+                    .disabled(screenshots.busy)
+                Button { openSettings(page: .screenshot) } label: { Image(systemName: "chevron.right") }
+                    .buttonStyle(.borderless).help("截图设置")
             }
             .padding(preferences.compact ? 8 : 10)
             .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))

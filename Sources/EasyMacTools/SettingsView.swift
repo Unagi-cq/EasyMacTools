@@ -37,19 +37,20 @@ struct SettingsView: View {
     @ObservedObject var preferences: Preferences
     @ObservedObject var switcher: WindowSwitcher
     @ObservedObject var navigation: SettingsWindow
+    @ObservedObject private var screenshots = ScreenshotController.shared
     @State private var loginStatus = SMAppService.mainApp.status
     @State private var loginError = ""
     @State private var relaunchError = ""
     @State private var diagnosticsExpanded = false
 
     enum Page: String, CaseIterable, Identifiable {
-        case general, display, modules, switcher
+        case general, display, modules, switcher, screenshot
         var id: String { rawValue }
         var title: String {
-            switch self { case .general: return "通用"; case .display: return "显示"; case .modules: return "组件"; case .switcher: return "窗口切换" }
+            switch self { case .general: return "通用"; case .display: return "显示"; case .modules: return "组件"; case .switcher: return "窗口切换"; case .screenshot: return "截图" }
         }
         var icon: String {
-            switch self { case .general: return "gearshape"; case .display: return "display"; case .modules: return "square.grid.2x2"; case .switcher: return "macwindow.on.rectangle" }
+            switch self { case .general: return "gearshape"; case .display: return "display"; case .modules: return "square.grid.2x2"; case .switcher: return "macwindow.on.rectangle"; case .screenshot: return "viewfinder" }
         }
     }
 
@@ -87,6 +88,7 @@ struct SettingsView: View {
                     case .display: display
                     case .modules: modules
                     case .switcher: switcherSettings
+                    case .screenshot: screenshotSettings
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
             }.id(page)
@@ -99,18 +101,23 @@ struct SettingsView: View {
         }
         .onAppear {
             refreshLogin()
+            screenshots.checkPermission()
             if page == .switcher { switcher.checkPermissions() }
         }
         .onChange(of: page) { newPage in
+            if newPage != .screenshot { screenshots.endShortcutRecording() }
+            else { screenshots.checkPermission() }
             if newPage == .switcher { switcher.checkPermissions() }
             else if switcher.isRecordingShortcut { switcher.endShortcutRecording() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
+            if let closing = notification.object as? NSWindow, closing === navigation.window { screenshots.endShortcutRecording() }
             if let closing = notification.object as? NSWindow, closing === navigation.window,
                switcher.isRecordingShortcut { switcher.endShortcutRecording() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshLogin()
+            screenshots.checkPermission()
             if page == .switcher { switcher.checkPermissions() }
         }
     }
@@ -291,6 +298,54 @@ struct SettingsView: View {
         }
     }
 
+    private var screenshotSettings: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            section("截图快捷键", subtitle: "全局生效，截图后可复制、保存或固定为置顶浮窗。") {
+                Toggle("启用截图快捷键", isOn: Binding(get: { screenshots.enabled }, set: { screenshots.setEnabled($0) }))
+                HStack {
+                    Text(screenshots.shortcutName).font(.system(.body, design: .monospaced).weight(.medium))
+                        .padding(8).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                    Spacer()
+                    Button(screenshots.isRecordingShortcut ? "取消录制" : "自定义") {
+                        switcher.endShortcutRecording()
+                        if screenshots.isRecordingShortcut { screenshots.endShortcutRecording() }
+                        else { screenshots.beginShortcutRecording() }
+                    }
+                    Button("恢复 F1") { _ = screenshots.setShortcut(code: ScreenshotShortcut.defaultKeyCode, modifiers: 0) }
+                }
+                if screenshots.isRecordingShortcut {
+                    Text("按下功能键或组合键，Esc 取消（15 秒内有效）").font(.caption).foregroundStyle(.orange)
+                }
+                if !screenshots.recordingNotice.isEmpty { Text(screenshots.recordingNotice).font(.caption).foregroundStyle(.orange) }
+                HStack {
+                    Text(screenshots.shortcutDetail).font(.caption).foregroundStyle(screenshots.listening ? Color.secondary : Color.orange)
+                    Spacer()
+                    if screenshots.enabled && !screenshots.isRecordingShortcut { Button("重试") { screenshots.retryShortcut() } }
+                }
+                Text("F1 可能被亮度等系统功能占用。可按 Fn/🌐 + F1，或在系统设置 → 键盘 → 键盘快捷键 → 功能键中检查设置；也可改为 Ctrl + Option + S。本应用不会修改系统功能键设置。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("进入截图后，鼠标悬停可预选窗口，单击确认；拖动可自由框选。跨屏窗口仅选择鼠标所在屏幕内的部分。").font(.caption).foregroundStyle(.secondary)
+                Button("开始区域截图") { screenshots.begin() }.disabled(screenshots.busy || screenshots.isRecordingShortcut)
+            }
+            section("滚动长截图", subtitle: "选区完成后点“滚动长截图”，将鼠标放在选区内缓慢滚动，再点“完成”。") {
+                Text("连续画面需保留至少约四分之一重叠。支持上下滚动并去重；若匹配失败，会保留已拼接部分并提示。请让选区避开固定标题栏、滚动条和动画；不要在捕获中切换窗口、缩放或移动内容。")
+                Text("每次选择一块显示器内的区域，按该屏幕的 Retina 比例输出 PNG。长图上限为 24000 像素高或 4000 万像素。贴图可直接拖动，滚轮缩放，Ctrl+滚轮调整透明度，双击或 Esc 关闭；截图结果内按 F3 也可贴图。")
+                Text("截图只在操作期间保留于内存，复制或保存后结束；应用自身的工具栏和浮窗不进入截图。")
+            }.font(.callout)
+            section("屏幕录制权限") {
+                HStack {
+                    Text(screenshots.screenRecording ? "已授权" : "未授权").foregroundStyle(screenshots.screenRecording ? Color.green : Color.orange)
+                    Spacer()
+                    Button("系统设置") { screenshots.openPermissionSettings() }
+                    if !screenshots.screenRecording { Button("授权") { screenshots.requestPermission() } }
+                    Button("重新检测") { screenshots.checkPermission() }
+                }
+                Text("截图使用屏幕录制权限；无需额外开启辅助功能。授权后若仍无法捕获，请重启当前 App。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private var permissions: some View {
         section("系统权限") {
             HStack {
@@ -308,7 +363,7 @@ struct SettingsView: View {
                 if !switcher.screenRecording { Button("授权") { switcher.requestScreenRecording() } }
             }
             if !switcher.trusted || (switcher.previewsEnabled && !switcher.screenRecording) {
-                Text("辅助功能用于精确切换窗口；屏幕录制用于窗口预览。")
+                Text("辅助功能用于精确切换窗口；屏幕录制用于窗口预览和截图。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             HStack {

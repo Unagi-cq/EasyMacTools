@@ -12,6 +12,7 @@
 - Real-time upload and download rates on physical network interfaces using 64-bit byte counters.
 - Display CPU, memory, battery and network together in the menu bar. Fixed-width readings keep the layout stable when values or units change. Configure modules, order, icons, fonts and refresh intervals.
 - Login item integration and a standalone preferences window.
+- Region screenshots with a configurable global F1 shortcut, PNG copy/save, movable pinned windows and wheel-driven scrolling capture.
 - Optional Left Alt+Tab window switcher with numbered cards, a shared recent-focus order across displays, and customizable shortcuts.
 
 Built with Swift, SwiftUI and AppKit, without third-party runtime dependencies. Monitoring and preferences stay on your Mac. Window switching is disabled by default.
@@ -51,14 +52,24 @@ The switcher requests activation by window ID so a selection targets one window,
 
 The switcher uses private SkyLight APIs, an optional AX-to-window-ID bridge, and a best-effort restoration watchdog. When macOS withholds window titles, the switcher can use SkyLight to confirm that a window belongs to a Space. macOS updates can change the behavior of these APIs. Independent WindowServer IDs keep real windows from the same application separate. A successful Accessibility enumeration is authoritative for current-Space windows; otherwise visible WindowServer records provide a fallback. Optional previews use ScreenCaptureKit only while the switcher is visible and after Screen Recording authorization. Frames stay in memory, are cleared on dismissal or disabling previews, and are never saved or uploaded; no audio is captured. Protected or minimized windows may not provide a preview. The app does not capture arbitrary keyboard input.
 
+## Screenshots
+
+Grant Screen Recording in Preferences → Screenshot. Press F1 (Fn/Globe+F1 if the keyboard uses media keys), or use the dashboard screenshot button. Hover to highlight the topmost window under the pointer and click to select it, or drag a custom region on any display (spanning windows are clipped to the current display), then use the toolbar beside the selection to copy/save PNG, cancel or pin it. Right-click or press Escape during selection to cancel. Press the capture shortcut again to refocus an existing capture. Enter/Cmd+C copies, Cmd+S saves and F3 pins the current result (F3 is local to capture results). Drag a pinned image to move it, scroll to zoom around the pointer, Ctrl+scroll to change opacity, or double-click/press Escape to close. Right-click offers original-size and fit-width actions. The shortcut is enabled by default, can be changed or disabled, and never changes macOS function-key settings. Accessibility is not required for screenshots.
+
+For scrolling capture, choose a region at least 32 pixels tall, click the scrolling capture button, place the pointer inside the region, scroll slowly and pause between movements, then click Done. The app waits up to one second for the screen to settle before assembling the image. Resume scrolling from the preview to extend the result. Cancelling that extension restores the previous image. Continuous frames are matched by overlapping content with at least about 25% overlap. Both directions and revisits are supported without repeating captured rows. Failed/ambiguous matches preserve the result and show guidance; return to the last captured position and try a smaller movement. Avoid sticky bars, animations, zooming or changing windows. Captures are limited to one display per selection, preserve that display's Retina scale, and stop at 24,000 pixels tall or 40 million pixels.
+
+ScreenCaptureKit excludes this app's own windows, captures no audio and runs only during an explicit capture. Images stay in memory unless copied to the clipboard or saved by the user. Pinned images remain until their windows close. Protected content may be unavailable.
+
 ## Development
 
 ```bash
 bash ./test.sh
+bash ./test.sh --hotkeys  # Optional Carbon registration and dispatch test in a desktop session
+bash ./test.sh --screenshot-ui  # Optional per-display interaction test, requires Screen Recording
 bash ./build.sh
 ```
 
-Tests cover selection logic, window filtering, live resource sampling and menu bar configuration. GitHub Actions builds both Apple Silicon and Intel targets. Composite image rendering is tested on physical Macs; hosted CI skips GPU-backed rendering because virtual Metal drivers can abort. System UI and permissions still require manual testing. See the [contribution guide](CONTRIBUTING.md) and [security policy](SECURITY.md).
+Tests cover selection logic, window filtering, screenshot stitching and pixel alignment, live resource sampling and menu bar configuration. GitHub Actions builds both Apple Silicon and Intel targets. Composite image rendering is tested on physical Macs; hosted CI skips GPU-backed rendering because virtual Metal drivers can abort. System UI and permissions still require manual testing. See the [contribution guide](CONTRIBUTING.md) and [security policy](SECURITY.md).
 
 ## Website and releases
 

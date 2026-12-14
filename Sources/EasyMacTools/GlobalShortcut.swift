@@ -123,6 +123,13 @@ private let shortcutSignature: OSType = 0x4D50554C // MPUL
 private let probeSignature: OSType = 0x4D505052 // MPPR, never dispatched to onKey
 
 final class GlobalShortcut {
+    // Each feature owns its own dispatcher identity. Otherwise two handlers
+    // sharing MPUL would both consume the first feature's events.
+    private let signature: OSType
+    private let allowShared: Bool
+    init(signature: OSType = shortcutSignature, allowShared: Bool = true) {
+        self.signature = signature; self.allowShared = allowShared
+    }
     private var handler: EventHandlerRef?
     private var keys: [EventHotKeyRef] = []
     private var lease: NativeTabLease?
@@ -216,8 +223,8 @@ final class GlobalShortcut {
             var id = EventHotKeyID()
             let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
                                            MemoryLayout<EventHotKeyID>.size, nil, &id)
-            guard status == noErr, id.signature == shortcutSignature else { return OSStatus(eventNotHandledErr) }
             let owner = Unmanaged<GlobalShortcut>.fromOpaque(context).takeUnretainedValue()
+            guard status == noErr, id.signature == owner.signature else { return OSStatus(eventNotHandledErr) }
             let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
             ShortcutTrace.write("Carbon \(pressed ? "down" : "up") id=\(id.id)")
             if pressed {
@@ -250,7 +257,7 @@ final class GlobalShortcut {
         }
         clearShortcut()
         let competitors = otherSwitchers
-        if exclusiveStatus == OSStatus(eventHotKeyExistsErr), competitors.isEmpty {
+        if allowShared, exclusiveStatus == OSStatus(eventHotKeyExistsErr), competitors.isEmpty {
             // Dock/WindowServer may keep an exclusive reservation even after disabling
             // the symbolic shortcut. Standard Carbon registration can still be accepted,
             // but acceptance alone does not prove key delivery. Require a real keypress.
@@ -295,7 +302,7 @@ final class GlobalShortcut {
 
     private func register(code: UInt32, modifiers: UInt32, id: UInt32, exclusive: Bool = true) -> (EventHotKeyRef?, OSStatus) {
         var ref: EventHotKeyRef?
-        let status = RegisterEventHotKey(code, modifiers, EventHotKeyID(signature: shortcutSignature, id: id),
+        let status = RegisterEventHotKey(code, modifiers, EventHotKeyID(signature: signature, id: id),
                                          eventTarget, exclusive ? UInt32(kEventHotKeyExclusive) : UInt32(kEventHotKeyNoOptions), &ref)
         return (status == noErr ? ref : nil, status)
     }
