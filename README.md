@@ -101,7 +101,7 @@ bash ./test.sh                   # 逻辑、截图拼接、实时采样与菜单
 bash ./test.sh --hotkeys         # 可选，在桌面会话中验证 Carbon 快捷键注册与分发
 bash ./test.sh --screenshot-ui   # 可选，逐屏测试预选、拖选与取消，需屏幕录制权限
 bash ./build.sh                  # 原生 App 构建与签名校验
-bash ./Scripts/generate-icon.sh  # 可选：重新生成原创图标
+bash ./Scripts/generate-icon.sh  # 可选：从 Assets/AppIcon.png 生成应用和官网图标
 ```
 
 ```text
