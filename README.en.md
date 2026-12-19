@@ -15,11 +15,11 @@
 - Region screenshots with a configurable global F1 shortcut, PNG copy/save, movable pinned windows and wheel-driven scrolling capture.
 - Optional Left Alt+Tab window switcher with numbered cards, a shared recent-focus order across displays, and customizable shortcuts.
 
-Development builds also offer independent toggles for the desktop cat, dashboard cat theme and switcher depth cards. Click the cat to toggle readings, drag to reposition it or right-click for options.
+Version 0.5.0 adds independent toggles for the desktop cat, dashboard cat theme and switcher depth cards. Click the cat to toggle readings, drag to reposition it or right-click for options.
 
 Built with Swift, SwiftUI and AppKit, without third-party runtime dependencies. Monitoring and preferences stay on your Mac. Window switching is disabled by default.
 
-> v0.4.1 adds recent-focus ordering and numbered cards, and improves shortcut recording. See the [release notes](https://github.com/Unagi-cq/EasyMacTools/releases/tag/v0.4.1).
+> v0.5.0 introduces region capture, scrolling screenshots, pinned images and screenshot styling. See the [release notes](https://github.com/Unagi-cq/EasyMacTools/releases/tag/v0.5.0).
 
 ## Getting started
 

@@ -44,8 +44,11 @@ Download `SHA256SUMS.txt` and all four packages into one directory, then run:
 shasum -a 256 -c SHA256SUMS.txt
 ```
 
-基础监控不需要辅助功能权限。精确窗口切换需要辅助功能授权；画面预览需要屏幕录制授权。画面仅在切换时读取并暂存内存，不保存、不上传、不采集音频；部分系统授权后需重启 App。可选切换器使用私有系统 API，可能随 macOS 更新变化。
-Monitoring needs no Accessibility access. Precise switching requires Accessibility; previews require Screen Recording. Frames exist only in memory while switching, with no storage, uploads or audio. Relaunch after granting permission if required by macOS. Optional switching uses private system APIs.
+基础监控不需要辅助功能权限。精确窗口切换需要辅助功能授权；画面预览需要屏幕录制授权。窗口预览仅在切换时读取并暂存内存，不保存、不上传、不采集音频；部分系统授权后需重启 App。可选切换器使用私有系统 API，可能随 macOS 更新变化。
+Monitoring needs no Accessibility access. Precise switching requires Accessibility; previews require Screen Recording. Window preview frames exist only in memory while switching, with no storage, uploads or audio. Relaunch after granting permission if required by macOS. Optional switching uses private system APIs.
+
+按 F1 或 Fn + F1 开始截图。截图需要屏幕录制权限，可在「偏好设置 → 截图」中更换或关闭快捷键。
+Press F1 or Fn + F1 to capture. Screenshots require Screen Recording permission. Change or disable the shortcut in Screenshot preferences.
 
 [产品官网 / Website](https://unagi-cq.github.io/EasyMacTools/) · [反馈问题 / Issues](https://github.com/Unagi-cq/EasyMacTools/issues)
 """)
