@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## v0.5.1 — 玻璃截图工具栏、窗口预选与无标题栏贴图
+
+- macOS 26 及以上的截图操作栏使用原生 Liquid Glass，支持降低透明度。菜单栏弹窗右上角显示猫猫应用图标。
+- 截图预选跟随当前可见窗口变化，支持小型浮窗、菜单栏应用面板及跨屏窗口，保留单击选窗和拖动自由框选。
+- 截图结果使用单排图标，悬停显示功能名称。贴图去掉标题栏和窗口按钮，增加细边框与阴影，随图片缩放，双击或右键可关闭。
+
+**English highlights**
+
+- The compact screenshot toolbar uses native Liquid Glass on macOS 26 and later, with a solid background when Reduce Transparency is enabled. Hover over an icon for its name.
+- Window selection now follows visible windows and floating panels across displays. Click to select a window or drag a region.
+- Pinned screenshots have a thin outline and shadow, resize with the image and close on double-click. The dashboard now shows the cat app icon.
+
 ## v0.5.0 — 滚动长截图、截图美化与桌面黑猫
 
 - 新增区域截图、悬停预选窗口、可继续的滚动长截图和置顶贴图。默认按 F1 开始，支持自定义快捷键。

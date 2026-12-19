@@ -66,6 +66,8 @@ jobs:
         with:
           ref: ${{ needs.version.outputs.commit }}
           persist-credentials: false
+      - name: Select Xcode 26 for Liquid Glass
+        run: bash ./Scripts/ci-xcode.sh
       - name: Confirm native architecture
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}

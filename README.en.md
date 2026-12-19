@@ -15,11 +15,11 @@
 - Region screenshots with a configurable global F1 shortcut, PNG copy/save, movable pinned windows and wheel-driven scrolling capture.
 - Optional Left Alt+Tab window switcher with numbered cards, a shared recent-focus order across displays, and customizable shortcuts.
 
-Version 0.5.0 adds independent toggles for the desktop cat, dashboard cat theme and switcher depth cards. Click the cat to toggle readings, drag to reposition it or right-click for options.
+Preferences include independent toggles for the desktop cat, dashboard cat theme and switcher depth cards. Click the cat to toggle readings, drag to reposition it or right-click for options.
 
 Built with Swift, SwiftUI and AppKit, without third-party runtime dependencies. Monitoring and preferences stay on your Mac. Window switching is disabled by default.
 
-> v0.5.0 introduces region capture, scrolling screenshots, pinned images and screenshot styling. See the [release notes](https://github.com/Unagi-cq/EasyMacTools/releases/tag/v0.5.0).
+> v0.5.1 improves floating panel selection and pinned images. The screenshot toolbar uses native Liquid Glass on macOS 26 and later. See the [release notes](https://github.com/Unagi-cq/EasyMacTools/releases/tag/v0.5.1).
 
 ## Getting started
 
@@ -56,7 +56,7 @@ The switcher uses private SkyLight APIs, an optional AX-to-window-ID bridge, and
 
 ## Screenshots
 
-Grant Screen Recording in Preferences → Screenshot. Press F1 (Fn/Globe+F1 if the keyboard uses media keys), or use the dashboard screenshot button. Hover to highlight the topmost window under the pointer and click to select it, or drag a custom region on any display (spanning windows are clipped to the current display), then use the toolbar beside the selection to copy/save PNG, cancel or pin it. Right-click or press Escape during selection to cancel. Press the capture shortcut again to refocus an existing capture. Enter/Cmd+C copies, Cmd+S saves and F3 pins the current result (F3 is local to capture results). Drag a pinned image to move it, scroll to zoom around the pointer, Ctrl+scroll to change opacity, or double-click/press Escape to close. Right-click offers original-size and fit-width actions. The shortcut is enabled by default, can be changed or disabled, and never changes macOS function-key settings. Accessibility is not required for screenshots.
+Grant Screen Recording in Preferences → Screenshot. Press F1 (Fn/Globe+F1 if the keyboard uses media keys), or use the dashboard screenshot button. Hover to highlight the topmost window under the pointer and click to select it, or drag a custom region on any display (spanning windows are clipped to the current display), then hover over the icons beside the selection to see their names. The actions are cancel, scrolling capture, style, pin, save and copy. Right-click or press Escape during selection to cancel. Press the capture shortcut again to refocus an existing capture. Enter/Cmd+C copies, Cmd+S saves and F3 pins the current result (F3 is local to capture results). Drag a borderless pinned image to move it, scroll to zoom around the pointer, Ctrl+scroll to change opacity, or double-click/press Escape to close. Right-click to reset size and opacity, fit to the screen or close the pin. The shortcut is enabled by default, can be changed or disabled, and never changes macOS function-key settings. Accessibility is not required for screenshots.
 
 For scrolling capture, choose a region at least 32 pixels tall, click the scrolling capture button, place the pointer inside the region, scroll slowly and pause between movements, then click Done. The app waits up to one second for the screen to settle before assembling the image. Resume scrolling from the preview to extend the result. Cancelling that extension restores the previous image. Continuous frames are matched by overlapping content with at least about 25% overlap. Both directions and revisits are supported without repeating captured rows. Failed/ambiguous matches preserve the result and show guidance; return to the last captured position and try a smaller movement. Avoid sticky bars, animations, zooming or changing windows. Captures are limited to one display per selection, preserve that display's Retina scale, and stop at 24,000 pixels tall or 40 million pixels.
 
