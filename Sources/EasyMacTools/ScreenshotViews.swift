@@ -124,6 +124,7 @@ struct ScreenshotResultView: View {
                     Button("取消") { controller.cancel() }.keyboardShortcut(.cancelAction)
                     Button("继续长截图") { controller.beginScrolling() }
                     Spacer()
+                    Button("美化") { controller.openStudio() }
                     Button("固定") { controller.pinImage() }
                     Button("保存…") { controller.saveImage() }
                     Button("复制") { controller.copyImage() }.keyboardShortcut(.defaultAction)
@@ -159,6 +160,7 @@ struct ScreenshotActions: View {
                 Button("取消") { controller.cancel() }
                 Button("滚动长截图") { controller.beginScrolling() }
                 Spacer()
+                Button("美化") { controller.openStudio() }
                 Button { controller.pinImage() } label: { Label("贴图", systemImage: "pin") }.help("固定到屏幕（F3）")
                 Button { controller.saveImage() } label: { Image(systemName: "square.and.arrow.down") }.help("保存 PNG（Cmd+S）").accessibilityLabel("保存 PNG")
                 Button { controller.copyImage() } label: { Label("复制", systemImage: "doc.on.doc") }.help("复制 PNG（Enter 或 Cmd+C）")
@@ -182,7 +184,7 @@ enum ScreenshotPinnedView {
 /// Dragging the image moves the pin. Wheel zoom never reaches the underlying
 /// application; long images remain navigable using the scroll bars.
 final class ScreenshotPinnedCanvas: NSView {
-    private let image: NSImage
+    let image: NSImage
     private var zoom: CGFloat = 1
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }

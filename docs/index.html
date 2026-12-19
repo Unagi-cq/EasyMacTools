@@ -28,8 +28,9 @@
     />
     <link rel="canonical" href="https://unagi-cq.github.io/EasyMacTools/" />
     <link rel="icon" type="image/png" href="assets/app-icon.png?v=black-cat-1" />
-    <link rel="stylesheet" href="styles.css?v=daylight-1" />
+    <link rel="stylesheet" href="styles.css?v=cat-2" />
     <script src="app.js" defer></script>
+    <script src="cat-meter.js" defer></script>
     <title>EasyMacTools · 让 Mac 的状态，一眼就懂</title>
   </head>
   <body>
@@ -259,6 +260,23 @@
           ><svg class="icon"><use href="#i-lock" /></svg> 监控数据留在本机</span
         >
       </div>
+      <section class="container cat-lab" aria-labelledby="cat-heading">
+        <div>
+          <p class="eyebrow">开发版预览 · 桌面黑猫</p>
+          <h2 id="cat-heading">忙不忙，看猫就知道。</h2>
+          <p>CPU 空闲时，它会眯起眼睛。工作一忙，它就探出头来。桌面黑猫和黑猫监控主题可以独立开启。</p>
+          <div class="cat-controls" hidden>
+            <label>CPU <output>42%</output><input type="range" min="0" max="100" value="42" /></label>
+            <label>内存 <output>67%</output><input type="range" min="0" max="100" value="67" /></label>
+          </div>
+          <p class="cat-note">示例数据 · 不读取设备状态</p>
+          <p class="cat-more">还有立体切窗和截图美化，支持笔记本样机、透视角度与多图拼接。</p>
+        </div>
+        <div class="cat-stage">
+          <img src="assets/cat-meter.png" alt="黑猫趴在黄色的 CPU 和内存监控台上" width="784" height="616" loading="lazy" />
+          <canvas width="784" height="616" tabindex="0" aria-label="黑猫立体模型，左右拖动或按方向键旋转" hidden></canvas>
+        </div>
+      </section>
       <section
         id="features"
         class="section container features"

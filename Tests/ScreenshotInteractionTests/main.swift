@@ -54,6 +54,13 @@ func exerciseSelection() {
             precondition(!toolbar.frame.intersects(expected) && screen.visibleFrame.contains(toolbar.frame))
             precondition(panels().allSatisfy { !$0.hidesOnDeactivate })
             let saved = controller.image
+            controller.openStudio()
+            waitFor { NSApp.keyWindow?.title == "截图美化" }
+            controller.begin()
+            precondition(NSApp.keyWindow?.title == "截图美化")
+            NSApp.keyWindow?.performClose(nil)
+            waitFor { NSApp.keyWindow === toolbar }
+            precondition(controller.image === saved)
             controller.begin()
             precondition(controller.image === saved && NSApp.keyWindow === toolbar)
             NSApp.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],

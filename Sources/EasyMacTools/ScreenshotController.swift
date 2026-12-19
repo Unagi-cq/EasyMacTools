@@ -37,6 +37,8 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
     private var overlays: [NSPanel] = []
     private var resultPanel: NSPanel?
     private var toolbar: NSPanel?
+    private var editor: NSPanel?
+    private var studio: StudioSession?
     private var pinned: [NSPanel] = []
     private var selection: CGRect?
     private var selectedScreen: NSScreen?
@@ -168,7 +170,7 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
         guard !isRecordingShortcut else { return }
         if busy {
             // Recover focus without losing an unsaved result or starting a second stream.
-            if let panel = toolbar ?? resultPanel {
+            if let panel = editor ?? toolbar ?? resultPanel {
                 (panel.attachedSheet ?? panel).makeKeyAndOrderFront(nil)
             } else if selection == nil {
                 focusSelection()
@@ -206,6 +208,18 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
     private func installSessionKeys() {
         let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.busy else { return event }
+            if let editor = self.editor {
+                guard event.window === editor, editor.attachedSheet == nil else { return event }
+                let modifiers = ShortcutFormat.carbonModifiers(from: event.modifierFlags)
+                switch (event.keyCode, modifiers) {
+                case (53, 0): self.closeStudio()
+                case (8, UInt32(cmdKey)), (36, 0): self.exportStudio(.copy)
+                case (1, UInt32(cmdKey)): self.exportStudio(.save)
+                case (99, 0): self.exportStudio(.pin)
+                default: return event
+                }
+                return nil
+            }
             // Save panels own their own Escape/Return actions.
             if self.resultPanel?.attachedSheet != nil || self.toolbar?.attachedSheet != nil { return event }
             if self.resultPanel != nil || self.toolbar != nil {
@@ -269,6 +283,7 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     private func setResult(_ bitmap: CGImage, scale: CGFloat) {
+        NotificationCenter.default.post(name: DesktopCat.captured, object: nil)
         result = bitmap
         image = NSImage(cgImage: bitmap, size: NSSize(width: CGFloat(bitmap.width) / scale,
                                                      height: CGFloat(bitmap.height) / scale))
@@ -349,40 +364,97 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
         let panel = ScreenshotPanel(contentRect: CGRect(x: 0, y: 0, width: 640, height: 500),
                                     styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         panel.title = "截图"; panel.level = .floating
-        panel.minSize = NSSize(width: 460, height: 300)
+        panel.minSize = NSSize(width: 510, height: 300)
         panel.contentView = NSHostingView(rootView: ScreenshotResultView(controller: self))
         panel.delegate = self
         center(panel, on: selectedScreen); resultPanel = panel
         NSApp.activate(ignoringOtherApps: true); panel.makeKeyAndOrderFront(nil)
     }
 
-    func copyImage() {
-        guard let result else { return }
-        let bitmap = NSBitmapImageRep(cgImage: result)
-        guard let data = bitmap.representation(using: .png, properties: [:]) else { notice = "无法生成 PNG，请重试"; return }
-        NSPasteboard.general.clearContents()
-        if NSPasteboard.general.setData(data, forType: .png) { cancel() }
-        else { notice = "复制失败，请重试或保存到文件" }
+    func openStudio() {
+        guard editor == nil, let result, !scrolling else { return }
+        let pins = pinned.compactMap { panel -> StudioSession.Pin? in
+            guard let scroll = panel.contentView as? NSScrollView,
+                  let canvas = scroll.documentView as? ScreenshotPinnedCanvas else { return nil }
+            return StudioSession.Pin(id: ObjectIdentifier(panel), image: canvas.image)
+        }
+        let session = StudioSession(original: result, pins: pins)
+        let panel = ScreenshotPanel(contentRect: CGRect(x: 0, y: 0, width: 750, height: 630),
+                                    styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        panel.title = "截图美化"; panel.level = .floating
+        panel.minSize = NSSize(width: 540, height: 430)
+        panel.contentView = NSHostingView(rootView: StudioView(session: session, controller: self))
+        panel.delegate = self
+        studio = session; editor = panel
+        toolbar?.orderOut(nil); resultPanel?.orderOut(nil)
+        overlays.forEach { $0.orderOut(nil) }
+        center(panel, on: selectedScreen)
+        NSApp.activate(ignoringOtherApps: true); panel.makeKeyAndOrderFront(nil)
     }
 
-    func saveImage() {
-        guard let result, let resultPanel else { return }
-        let panel = NSSavePanel(); panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = "截图-\(DateFormatter.localizedString(from: Date(), dateStyle: .short, timeStyle: .medium).replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-"))).png"
-        panel.beginSheetModal(for: toolbar ?? resultPanel) { [weak self] response in
-            guard response == .OK, let url = panel.url, let self else { return }
-            do {
-                guard let data = NSBitmapImageRep(cgImage: result).representation(using: .png, properties: [:]) else {
-                    self.notice = "无法生成 PNG，请重试"; return
-                }
-                try data.write(to: url, options: .atomic)
-                self.cancel()
-            } catch { self.notice = "保存失败：\(error.localizedDescription)" }
+    func closeStudio(restore: Bool = true) {
+        guard let editor else { return }
+        self.editor = nil
+        studio?.invalidate(); studio = nil
+        editor.delegate = nil
+        editor.contentView = nil
+        editor.close()
+        if restore {
+            overlays.forEach { $0.orderFrontRegardless() }
+            resultPanel?.orderFrontRegardless()
+            (toolbar ?? resultPanel)?.makeKeyAndOrderFront(nil)
         }
     }
 
-    func pinImage() {
-        guard let image, let screen = selectedScreen else { return }
+    enum StudioAction { case save, copy, pin }
+
+    func exportStudio(_ action: StudioAction) {
+        guard let studio, !studio.rendering, editor?.attachedSheet == nil else { return }
+        studio.refresh { [weak self] output in
+            guard let self else { return }
+            switch action {
+            case .copy: self.copyImage(output)
+            case .save: self.saveImage(output)
+            case .pin:
+                let scale = self.selectedScreen?.backingScaleFactor ?? 1
+                let size = NSSize(width: CGFloat(output.width) / scale, height: CGFloat(output.height) / scale)
+                self.pinImage(NSImage(cgImage: output, size: size))
+            }
+        }
+    }
+
+    private func outputError(_ message: String) {
+        if let studio { studio.error = message } else { notice = message }
+    }
+
+    func copyImage(_ edited: CGImage? = nil) {
+        guard let result = edited ?? result else { return }
+        let bitmap = NSBitmapImageRep(cgImage: result)
+        guard let data = bitmap.representation(using: .png, properties: [:]) else { outputError("无法生成 PNG，请重试"); return }
+        NSPasteboard.general.clearContents()
+        if NSPasteboard.general.setData(data, forType: .png) { cancel() }
+        else { outputError("复制失败，请重试或保存到文件") }
+    }
+
+    func saveImage(_ edited: CGImage? = nil) {
+        guard let result = edited ?? result, let resultPanel else { return }
+        let token = generation
+        let panel = NSSavePanel(); panel.allowedContentTypes = [.png]
+        panel.nameFieldStringValue = "截图-\(DateFormatter.localizedString(from: Date(), dateStyle: .short, timeStyle: .medium).replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-"))).png"
+        panel.beginSheetModal(for: editor ?? toolbar ?? resultPanel) { [weak self] response in
+            guard response == .OK, let url = panel.url, let self, self.generation == token else { return }
+            do {
+                guard let data = NSBitmapImageRep(cgImage: result).representation(using: .png, properties: [:]) else {
+                    self.outputError("无法生成 PNG，请重试"); return
+                }
+                try data.write(to: url, options: .atomic)
+                self.cancel()
+            } catch { self.outputError("保存失败：\(error.localizedDescription)") }
+        }
+    }
+
+    func pinImage(_ edited: NSImage? = nil) {
+        guard let image = edited ?? image, let screen = selectedScreen else { return }
         let width = min(max(180, image.size.width), screen.visibleFrame.width * 0.65)
         let height = min(max(100, image.size.height), screen.visibleFrame.height * 0.65)
         let panel = ScreenshotPanel(contentRect: CGRect(x: 0, y: 0, width: width, height: height),
@@ -396,8 +468,12 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         guard let panel = notification.object as? NSPanel else { return }
-        if panel === resultPanel { cancel() }
-        else { pinned.removeAll { $0 === panel } }
+        if panel === editor { closeStudio() }
+        else if panel === resultPanel { cancel() }
+        else {
+            studio?.remove(panel)
+            pinned.removeAll { $0 === panel }
+        }
     }
 
     private func center(_ panel: NSPanel, on screen: NSScreen?) {
@@ -414,6 +490,7 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
         if let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier { lastExternalApp = app }
     }
     func cancel() {
+        closeStudio(restore: false)
         generation += 1; capture?.stop(); capture = nil
         removeMonitors()
         let panel = resultPanel; resultPanel = nil; panel?.delegate = nil; panel?.close()

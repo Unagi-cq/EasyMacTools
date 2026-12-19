@@ -30,6 +30,7 @@ swiftc -O -parse-as-library -target "$ARCH-apple-macosx13.0" \
     -sdk "$(xcrun --show-sdk-path)" -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
     Sources/EasyMacTools/*.swift -o "$STAGED_APP/Contents/MacOS/EasyMacTools" "$@"
 cp Info.plist "$STAGED_APP/Contents/Info.plist"
+cp Sources/EasyMacTools/Resources/CatHead.png "$STAGED_APP/Contents/Resources/"
 cp Assets/AppIcon.icns "$STAGED_APP/Contents/Resources/AppIcon.icns"
 if [[ "$using_local_identity" == true ]]; then
     codesign --force --sign "$identity" --timestamp=none "$STAGED_APP"

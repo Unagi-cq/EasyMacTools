@@ -151,6 +151,21 @@ struct SettingsView: View {
 
     private var display: some View {
         VStack(alignment: .leading, spacing: 18) {
+            section("黑猫", subtitle: "黑猫跟随 CPU、内存、充电和网络状态变化。单击查看读数，拖动换位置，右键查看更多操作。") {
+                HStack(spacing: 20) {
+                    CatFace(mood: .normal).frame(width: 80, height: 45)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Toggle("黑猫监控面板主题", isOn: $preferences.catTheme)
+                        Toggle("显示桌面黑猫", isOn: $preferences.desktopCat)
+                    }
+                }
+                if preferences.desktopCat {
+                    Slider(value: $preferences.catSize, in: 96...200, step: 4) { Text("大小") }
+                    Slider(value: $preferences.catOpacity, in: 0.3...1) { Text("透明度") }
+                    Toggle("拖动结束时吸附到附近的窗口上沿", isOn: $preferences.catSnap)
+                    Button("移回当前屏幕") { DesktopCat.shared.recenter() }
+                }
+            }
             section("菜单栏与面板", subtitle: "即时生效，自动适配 macOS 浅色和深色模式。") {
                 Toggle("在菜单栏显示监控数据", isOn: $preferences.showMenuMetrics)
                 Toggle("显示组件图标", isOn: $preferences.showIcons)
@@ -264,6 +279,9 @@ struct SettingsView: View {
                 }
             }
             section("窗口范围与外观") {
+                Toggle("立体卡片与黑猫选中标记", isOn: $switcher.depthCards)
+                Text("多屏时按所在显示器标注卡片，保持最近使用顺序。开启减少动态效果时取消倾斜与弹跳。")
+                    .font(.caption).foregroundStyle(.secondary)
                 Toggle("显示最小化窗口", isOn: Binding(get: { switcher.showMinimizedWindows }, set: { switcher.setShowMinimizedWindows($0) }))
                 Toggle("显示窗口画面预览", isOn: Binding(get: { switcher.previewsEnabled }, set: { switcher.setPreviewsEnabled($0) }))
                 Picker("卡片尺寸", selection: Binding(get: { switcher.cardSize }, set: { switcher.setCardSize($0) })) {
@@ -326,6 +344,10 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Text("进入截图后，鼠标悬停可预选窗口，单击确认；拖动可自由框选。跨屏窗口仅选择鼠标所在屏幕内的部分。").font(.caption).foregroundStyle(.secondary)
                 Button("开始区域截图") { screenshots.begin() }.disabled(screenshots.busy || screenshots.isRecordingShortcut)
+            }
+            section("截图美化") {
+                Text("截图后选择“美化”，调整背景、角度和画幅，或加入最多两张已固定的贴图。返回原图后仍可继续长截图。")
+                    .font(.callout)
             }
             section("滚动长截图", subtitle: "选区完成后点“滚动长截图”，将鼠标放在选区内缓慢滚动，再点“完成”。") {
                 Text("连续画面需保留至少约四分之一重叠。支持上下滚动并去重；若匹配失败，会保留已拼接部分并提示。请让选区避开固定标题栏、滚动条和动画；不要在捕获中切换窗口、缩放或移动内容。")

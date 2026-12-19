@@ -6,6 +6,6 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [.executable(name: "EasyMacTools", targets: ["EasyMacTools"])],
     targets: [
-        .executableTarget(name: "EasyMacTools")
+        .executableTarget(name: "EasyMacTools", resources: [.process("Resources")])
     ]
 )

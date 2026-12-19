@@ -1925,3 +1925,44 @@ pre code {
     transition: none !important;
   }
 }
+
+.cat-lab {
+  display: grid;
+  grid-template-columns: 1.05fr 1fr;
+  align-items: center;
+  gap: clamp(18px, 4vw, 54px);
+  margin-top: 72px;
+  padding: clamp(24px, 4vw, 60px);
+  background: linear-gradient(120deg, #fff8e7, #fff5d5 60%, #ffe29a);
+  border-radius: var(--radius);
+  color: #2a241e;
+}
+.cat-lab .eyebrow { color: #7e5015; }
+.cat-lab [hidden] { display: none; }
+.cat-controls { display: grid; gap: 12px; margin-block: 22px 12px; }
+.cat-controls label {
+  font-size: 14px;
+  display: grid;
+  grid-template-columns: 48px 48px 1fr;
+  font-weight: 600;
+  align-items: center;
+}
+.cat-controls output { font-variant-numeric: tabular-nums; }
+.cat-controls input { width: 100%; margin: 0; accent-color: #097565; min-width: 0; }
+.cat-controls label:last-child input { accent-color: #a05804; }
+.cat-note, .cat-more { font-size: 14px; color: #70532d; margin: 10px 0 0; }
+.cat-stage {
+  min-width: 0;
+  background: radial-gradient(ellipse 44% 6% at 50% 91%, #7144114d, transparent);
+}
+.cat-stage img, .cat-stage canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.cat-stage canvas { cursor: grab; touch-action: pan-y; }
+.cat-stage canvas:active { cursor: grabbing; }
+@media (max-width: 760px) {
+  .cat-lab { grid-template-columns: minmax(0, 1fr); margin-top: 42px; }
+  .cat-stage { grid-row: 1; width: min(100%, 310px); justify-self: center; }
+}

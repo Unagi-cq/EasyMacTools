@@ -25,8 +25,12 @@ struct EasyMacToolsApp: App {
     init() {
         let preferences = Preferences()
         _preferences = StateObject(wrappedValue: preferences)
-        _monitor = StateObject(wrappedValue: SystemMonitor(preferences: preferences))
-        DispatchQueue.main.async { ScreenshotController.shared.start() }
+        let monitor = SystemMonitor(preferences: preferences)
+        _monitor = StateObject(wrappedValue: monitor)
+        DispatchQueue.main.async {
+            ScreenshotController.shared.start()
+            DesktopCat.shared.start(preferences: preferences, monitor: monitor)
+        }
     }
 
     var body: some Scene {
@@ -240,11 +244,15 @@ struct Dashboard: View {
     private var dashboardContent: some View {
         VStack(alignment: .leading, spacing: preferences.compact ? 8 : 12) {
             HStack(spacing: 8) {
-                Image(systemName: "waveform.path.ecg")
+                if preferences.catTheme {
+                    CatFace(mood: CatMood.current(monitor)).frame(width: 58, height: 33)
+                } else {
+                    Image(systemName: "waveform.path.ecg")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: 30, height: 30)
                     .background(Color(red: 0.10, green: 0.40, blue: 0.48), in: RoundedRectangle(cornerRadius: 9))
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(AppInfo.name).font(.headline)
                     Text("v\(AppInfo.version) · 系统监控").font(.caption2).foregroundStyle(.secondary)
@@ -256,6 +264,13 @@ struct Dashboard: View {
                 Button { NSApplication.shared.terminate(nil) } label: {
                     Image(systemName: "power").font(.system(size: 14))
                 }.buttonStyle(.borderless).help("退出 EasyMacTools").accessibilityLabel("退出 EasyMacTools")
+            }
+            if preferences.catTheme {
+                HStack {
+                    Label(CatMood.current(monitor).title, systemImage: CatMood.current(monitor).symbol)
+                    Spacer()
+                    Toggle("桌面黑猫", isOn: $preferences.desktopCat).toggleStyle(.switch).controlSize(.small)
+                }.font(.caption).padding(.horizontal, 5)
             }
             if preferences.dashboardModules.isEmpty {
                 Text("尚未启用监控组件").foregroundStyle(.secondary).padding(12)
@@ -305,6 +320,12 @@ struct Dashboard: View {
             }.font(.caption2)
         }
         .padding(preferences.compact ? 10 : 14).frame(width: 360)
+        .background {
+            if preferences.catTheme {
+                LinearGradient(colors: [.yellow.opacity(0.22), .orange.opacity(0.035), .mint.opacity(0.13)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+        }
     }
 
     private func openSettings(page: SettingsView.Page? = nil) {
@@ -314,8 +335,8 @@ struct Dashboard: View {
         card(.cpu, color: .teal) {
             Text(percent(monitor.cpu, decimals: 1)).font(.system(size: preferences.compact ? 20 : 23, weight: .semibold, design: .rounded)).monospacedDigit()
         } content: {
-            meter(monitor.cpu, color: .teal)
-            if preferences.showHistory { trend(monitor.cpuHistory, color: .teal) }
+            if !preferences.catTheme { meter(monitor.cpu, color: .teal) }
+            if preferences.showHistory && !preferences.catTheme { trend(monitor.cpuHistory, color: .teal) }
             details([
                 ("系统", percent(monitor.cpuDetail?.system, decimals: 1)),
                 ("用户", percent(monitor.cpuDetail?.user, decimals: 1)),
@@ -327,7 +348,7 @@ struct Dashboard: View {
         card(.memory, color: .indigo) {
             Text(percent(monitor.memory?.utilization)).font(.system(size: preferences.compact ? 20 : 23, weight: .semibold, design: .rounded)).monospacedDigit()
         } content: {
-            meter(monitor.memory?.utilization, color: .indigo)
+            if !preferences.catTheme { meter(monitor.memory?.utilization, color: .indigo) }
             HStack {
                 Text(monitor.memory.map { gib($0.used) } ?? "—").fontWeight(.medium)
                 Text("已用").foregroundStyle(.secondary)
@@ -335,7 +356,7 @@ struct Dashboard: View {
                 Text(monitor.memory.map { gib($0.available) } ?? "—").fontWeight(.medium)
                 Text("可用").foregroundStyle(.secondary)
             }.font(.caption).monospacedDigit()
-            if preferences.showHistory { trend(monitor.memoryHistory, color: .indigo) }
+            if preferences.showHistory && !preferences.catTheme { trend(monitor.memoryHistory, color: .indigo) }
             details([
                 ("缓存估算", monitor.memory.map { gib($0.cachedEstimate) } ?? "—"),
                 ("App", monitor.memory.map { gib($0.application) } ?? "—"),
@@ -349,7 +370,7 @@ struct Dashboard: View {
             Text(percent(monitor.battery?.fraction)).font(.system(size: preferences.compact ? 20 : 23, weight: .semibold, design: .rounded)).monospacedDigit()
         } content: {
             if let battery = monitor.battery {
-                meter(battery.fraction, color: .green)
+                if !preferences.catTheme { meter(battery.fraction, color: .green) }
                 details([
                     ("电源", battery.pluggedIn ? "适配器" : "电池"),
                     ("充电", battery.charging ? "充电中" : "未充电"),
@@ -388,10 +409,13 @@ struct Dashboard: View {
                 Spacer()
                 trailing()
             }
+            if preferences.catTheme {
+                CatInstrument(module: module, monitor: monitor, history: preferences.showHistory)
+            }
             content()
         }
         .padding(preferences.compact ? 8 : 14)
-        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+        .background(preferences.catTheme ? Color(nsColor: .controlBackgroundColor).opacity(0.8) : Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.7))
     }
 

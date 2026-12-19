@@ -241,3 +241,57 @@ check(gesture.selection(clippedTo: canvas) == nil, "Clicking the desktop is harm
 gesture.move(to: CGPoint(x: -100, y: -100))
 check(gesture.selection(clippedTo: canvas) == CGRect(x: 0, y: 0, width: 100, height: 100), "Reverse drag clips to the starting display")
 print("PASS: window clicks, jitter, deliberate/reversed drags, sticky drag mode and desktop clicks")
+
+// Use synthetic photos for both preview and export; never read a desktop or the pasteboard.
+func solid(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, width: Int = 240, height: Int = 160) -> CGImage {
+    let c = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    c.setFillColor(CGColor(srgbRed: red, green: green, blue: blue, alpha: 1))
+    c.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    c.setFillColor(CGColor(gray: 0, alpha: 1))
+    c.fill(CGRect(x: 0, y: height * 3 / 4, width: width, height: height / 4))
+    return c.makeImage()!
+}
+let photos = [solid(1,0,0), solid(0,1,0), solid(0,0,1)]
+var style = StudioStyle()
+check(StudioRenderer.render([], style: style) == nil)
+check(StudioRenderer.render(photos + photos, style: style) == nil)
+for frame in StudioStyle.Frame.allCases {
+    style.frame = frame
+    for format in StudioStyle.Format.allCases {
+        style.format = format
+        for angle in [-30.0, 0, 30] {
+            style.angle = angle
+            let output = StudioRenderer.render(photos, style: style, limit: 640)!
+            check(max(output.width, output.height) == 640)
+            if format == .wide { check(output.height == 360) }
+            if format == .square { check(output.height == 640) }
+            if format == .portrait { check(output.width == 512) }
+            let pixels = NSBitmapImageRep(cgImage: output)
+            for (i, x) in [0.19, 0.5, 0.81].enumerated() {
+                let color = pixels.colorAt(x: Int(Double(output.width) * x), y: output.height / 2)!.usingColorSpace(.sRGB)!
+                check([color.redComponent, color.greenComponent, color.blueComponent][i] > 0.92, "Photo order and perspective")
+            }
+        }
+    }
+}
+style = StudioStyle()
+style.frame = .floating
+let upright = NSBitmapImageRep(cgImage: StudioRenderer.render([photos[0]], style: style, limit: 500)!)
+check(upright.colorAt(x: 250, y: upright.pixelsHigh / 5)!.usingColorSpace(.sRGB)!.redComponent < 0.1, "Top stripe remains at top")
+let tall = StudioRenderer.render([solid(0,1,0,width: 48,height: 24000)], style: style)!
+check(tall.height == 3840 && tall.width > 0)
+print("PASS: studio perspective, three frames, four aspect ratios, photo order, orientation and long-image bounds")
+
+func mood(cpu: Double = 0.2, memory: Double = 0.4, battery: Double? = nil, charging: Bool = false,
+          download: Double = 0, idle: Bool = false) -> CatMood {
+    CatMood.resolve(cpu: cpu, memory: memory, battery: battery, charging: charging,
+                    pluggedIn: charging, download: download, idle: idle)
+}
+check(mood() == .normal && mood(cpu: 0.09) == .sleepy && mood(cpu: 0.8) == .busy)
+check(mood(cpu: 1, memory: 0.9) == .memory && mood(memory: 1, battery: 0.1) == .low)
+check(mood(battery: 0.1, charging: true) == .charging && mood(download: 10_000_000) == .running)
+check(mood(idle: true) == .resting)
+check(DesktopCat.clamp(CGRect(x: -2000, y: 1190, width: 180, height: 150),
+                       inside: CGRect(x: -1600, y: 100, width: 1600, height: 1100)) == CGPoint(x: -1600, y: 1050))
+print("PASS: desktop cat priority and multi-display bounds")

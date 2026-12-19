@@ -294,3 +294,19 @@ RunLoop.main.run(until: Date().addingTimeInterval(2.2))
 precondition(monitor.cpuHistory.count <= 1)
 defaults.removePersistentDomain(forName: testDomain)
 print("PASS: live refresh interval change")
+
+do {
+    let domain = "com.unagi.cat-test." + UUID().uuidString
+    let sandbox = UserDefaults(suiteName: domain)!
+    defer { sandbox.removePersistentDomain(forName: domain) }
+    let original = Preferences(defaults: sandbox)
+    precondition(!original.desktopCat && !original.catTheme && !original.catSnap)
+    original.desktopCat = true; original.catTheme = true; original.catOpacity = 0.61; original.catSnap = true
+    original.catSize = 160
+    let restored = Preferences(defaults: sandbox)
+    precondition(restored.desktopCat && restored.catTheme && restored.catSnap)
+    precondition(restored.catSize == 160 && restored.catOpacity == 0.61)
+    restored.reset()
+    precondition(!restored.catTheme && restored.desktopCat)
+    print("PASS: independent desktop cat and monitor preferences")
+}

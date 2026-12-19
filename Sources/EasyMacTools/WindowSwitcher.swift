@@ -8,6 +8,9 @@ import os
 final class WindowSwitcher: ObservableObject {
     @Published private(set) var enabled = UserDefaults.standard.bool(forKey: "switcherEnabled")
     @Published private(set) var trusted = AXIsProcessTrusted()
+    @Published var depthCards = UserDefaults.standard.bool(forKey: "switcherDepthCards") {
+        didSet { UserDefaults.standard.set(depthCards, forKey: "switcherDepthCards") }
+    }
     let previews = WindowPreviewStore()
     @Published private(set) var previewsEnabled = UserDefaults.standard.object(forKey: "switcherPreviewsEnabled") as? Bool ?? true
     @Published private(set) var screenRecording = CGPreflightScreenCaptureAccess()
@@ -733,7 +736,7 @@ struct SwitcherView: View {
     var body: some View {
         SwitcherGrid(layout: switcher.panelLayout, targets: switcher.targets, selected: switcher.selected,
                       images: previews.images, unavailable: previews.unavailable, notice: previews.notice,
-                      emptyMessage: switcher.lastSwitchResult, choose: switcher.choose)
+                      emptyMessage: switcher.lastSwitchResult, depthCards: switcher.depthCards, choose: switcher.choose)
     }
 }
 
@@ -748,6 +751,8 @@ struct SwitcherGrid: View {
     let unavailable: Set<String>
     let notice: String
     let emptyMessage: String
+    var depthCards = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let choose: (String) -> Void
 
     private var selectedID: String? {
@@ -809,6 +814,9 @@ struct SwitcherGrid: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 0)
+                    if depthCards, let display = displayNumber(target) {
+                        Label(String(display), systemImage: "display").font(.caption2).fixedSize()
+                    }
                     numberBadge(number, selected: selected)
                 }
                 .frame(height: SwitcherPanelLayout.titleHeight)
@@ -829,10 +837,28 @@ struct SwitcherGrid: View {
             .contentShape(shape)
         }
         .buttonStyle(.plain)
+        .overlay(alignment: .top) {
+            if depthCards && selected {
+                CatFace(mood: .normal).frame(width: 26, height: 14).offset(y: -10)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        .scaleEffect(!depthCards || reduceMotion || selected ? 1 : 0.91)
+        .rotation3DEffect(.degrees(!depthCards || reduceMotion || selected ? 0 : number <= self.selected ? 15 : -15),
+                          axis: (x: 0, y: 1, z: 0), perspective: 0.55)
+        .shadow(color: .black.opacity(depthCards && selected ? 0.24 : 0), radius: 5, y: 4)
+        .animation(depthCards && !reduceMotion ? .spring(response: 0.24, dampingFraction: 0.84) : nil, value: self.selected)
         .id(target.id)
         .help(target.title)
         .accessibilityLabel(status.map { "窗口 \(number)，\(target.appName)，\(target.title)，\($0.title)" } ?? "窗口 \(number)，\(target.appName)，\(target.title)")
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func displayNumber(_ target: SwitchTarget) -> Int? {
+        let screens = NSScreen.screens
+        guard screens.count > 1, let bounds = target.bounds, let primary = screens.first else { return nil }
+        let point = CGPoint(x: bounds.midX, y: primary.frame.maxY - bounds.midY)
+        return screens.firstIndex { $0.frame.contains(point) }.map { $0 + 1 }
     }
 
     private func numberBadge(_ number: Int, selected: Bool) -> some View {
