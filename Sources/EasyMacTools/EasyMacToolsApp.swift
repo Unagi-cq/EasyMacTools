@@ -246,18 +246,16 @@ struct Dashboard: View {
             HStack(spacing: 8) {
                 if preferences.catTheme {
                     CatFace(mood: CatMood.current(monitor)).frame(width: 58, height: 33)
-                } else {
-                    Image(systemName: "waveform.path.ecg")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
-                    .background(Color(red: 0.10, green: 0.40, blue: 0.48), in: RoundedRectangle(cornerRadius: 9))
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(AppInfo.name).font(.headline)
                     Text("v\(AppInfo.version) · 系统监控").font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer()
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable().interpolation(.high).scaledToFit()
+                    .frame(width: 36, height: 36)
+                    .accessibilityHidden(true)
                 Button { openSettings() } label: {
                     Image(systemName: "gearshape").font(.system(size: 15))
                 }.buttonStyle(.borderless).help("偏好设置").accessibilityLabel("偏好设置")

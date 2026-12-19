@@ -105,6 +105,23 @@ import SwiftUI
         precondition(clip.bounds.minX == 0 && clip.bounds.maxY <= canvas.bounds.height, "Zoom out clamps to document")
         print("PASS: pinned image mouse and center zoom anchors near bottom and document bounds")
 
+        let visible = NSScreen.main!.visibleFrame
+        let tiny = NSImage(size: NSSize(width: 88, height: 36))
+        let panel = ScreenshotPinnedView.makePanel(image: tiny, centeredAt: CGPoint(x: visible.midX, y: visible.midY), visible: visible)
+        precondition(panel.frame.size == tiny.size && !panel.styleMask.contains(.titled))
+        precondition(panel.hasShadow && panel.contentView?.layer?.borderWidth == 1)
+        let document = (panel.contentView as! NSScrollView).documentView as! ScreenshotPinnedCanvas
+        document.setZoom(0.5)
+        precondition(panel.frame.size == CGSize(width: 44, height: 18) && document.frame.size == panel.frame.size)
+        document.setZoom(2)
+        precondition(panel.frame.size == CGSize(width: 176, height: 72) && document.frame.size == panel.frame.size)
+        let doubleClick = NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                             windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 2, pressure: 1)!
+        precondition(document.menu(for: doubleClick)?.items.last?.title == "关闭贴图")
+        panel.orderFrontRegardless()
+        document.mouseDown(with: doubleClick)
+        precondition(!panel.isVisible)
+        print("PASS: borderless pin hugs small images, resizes on zoom and closes on double click")
         let screenshots = ScreenshotController(defaults: defaults)
         func toolbarBitmap<V: View>(_ content: V, size: CGSize) -> NSBitmapImageRep {
             let host = NSHostingView(rootView: content.environment(\.colorScheme, .light).background(Color.white))
@@ -124,7 +141,7 @@ import SwiftUI
             window.contentView = nil
             return bitmap
         }
-        let actionsBitmap = toolbarBitmap(ScreenshotActions(controller: screenshots), size: CGSize(width: 520, height: 104))
+        let actionsBitmap = toolbarBitmap(ScreenshotActions(controller: screenshots), size: ScreenshotActions.size)
         try! actionsBitmap.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: ".build/screenshot-actions-preview.png"))
         _ = toolbarBitmap(ScreenshotScrollToolbar(controller: screenshots), size: CGSize(width: 440, height: 104))
         print("PASS: screenshot action bars render at their expected sizes")

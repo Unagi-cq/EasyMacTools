@@ -150,7 +150,7 @@ check(retina == CGRect(x: 10, y: 800, width: 100, height: 80))
 check(Int(retina.width * 2) == 200)
 print("PASS: negative display origins, different vertical alignment, clipping and Retina point/pixel conversion")
 
-let toolbarSize = CGSize(width: 520, height: 136)
+let toolbarSize = ScreenshotActions.size
 for region in [
     CGRect(x: -1920, y: -190, width: 440, height: 150),
     CGRect(x: -480, y: 640, width: 480, height: 240),
@@ -213,6 +213,16 @@ check(hover?.bounds == CGRect(x: 200, y: 500, width: 300, height: 200), "Window 
 check(windowSelection.target(at: CGPoint(x: 150, y: 450), on: selectionScreen)?.id == 2, "Visible part of lower window remains selectable")
 check(windowSelection.target(at: CGPoint(x: 900, y: 200), on: selectionScreen) == nil, "Desktop has no fabricated window")
 check(windowSelection.target(at: CGPoint(x: -1, y: 550), on: selectionScreen) == nil)
+check(windowSelection.target(at: CGPoint(x: 250, y: 550), on: selectionScreen, hit: 2)?.id == 2,
+      "A click-through top surface does not mask the real window underneath")
+check(windowSelection.target(at: CGPoint(x: 250, y: 550), on: selectionScreen, hit: 99)?.id == 1,
+      "Fall back to visible stacking order for excluded system surfaces")
+let smallPanels = ScreenshotWindowSelection(records: [
+    windowRecord(10, bounds: CGRect(x: -105, y: 100, width: 110, height: 60), rank: 0),
+    windowRecord(11, bounds: CGRect(x: 0, y: 100, width: 88, height: 48), rank: 1)
+], primaryTop: 900, excludedPID: 99, eligiblePIDs: [10])
+check(smallPanels.target(at: CGPoint(x: 2, y: 780), on: selectionScreen)?.id == 11,
+      "A clipped sliver does not block a small selectable panel")
 let spanningSelection = ScreenshotWindowSelection(records: [
     windowRecord(7, bounds: CGRect(x: -200, y: 100, width: 500, height: 400), rank: 0)
 ], primaryTop: 900, excludedPID: 99, eligiblePIDs: [10])

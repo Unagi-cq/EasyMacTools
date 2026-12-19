@@ -39,6 +39,7 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
     private let probeShortcut: (UInt32, UInt32) -> OSStatus
     private let shortcut = GlobalShortcut(signature: 0x454D5353, allowShared: false) // EMSS
     private var overlays: [NSPanel] = []
+    private var windowRefresh: Timer?
     private var resultPanel: NSPanel?
     private var toolbar: NSPanel?
     private var editor: NSPanel?
@@ -188,6 +189,17 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
             panel.contentView = ScreenshotSelectionView(screen: screen, controller: self, windows: windows)
             overlays.append(panel)
         }
+        // Share one snapshot across displays. Stop polling as soon as a region is chosen.
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] timer in
+            guard let self, self.selection == nil, self.busy else { timer.invalidate(); return }
+            let snapshot = ScreenshotWindowSelection.current()
+            let point = NSEvent.mouseLocation
+            for panel in self.overlays {
+                (panel.contentView as? ScreenshotSelectionView)?.refresh(snapshot, at: point)
+            }
+        }
+        windowRefresh = timer
+        RunLoop.main.add(timer, forMode: .common)
         installSessionKeys()
         focusSelection()
     }
@@ -234,6 +246,7 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
 
     func selected(_ rect: CGRect, screen: NSScreen) {
         guard rect.width >= 24, rect.height >= 24 else { notice = "选区太小，请重新拖动（至少 24 × 24 点）"; return }
+        windowRefresh?.invalidate(); windowRefresh = nil
         selection = rect.integral.intersection(screen.frame); selectedScreen = screen
         overlays.forEach { $0.close() }; overlays.removeAll()
         guard let selection else { return }
@@ -268,6 +281,7 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
                     self.notice = message ?? "未收到滚动画面，已保留截图。"
                 }
                 self.returnToResult()
+                if message != nil || stitcher == nil { self.outputError(self.notice) }
             case let .failed(text):
                 self.cancel(); self.alert(text)
             }
@@ -287,7 +301,7 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
     func beginScrolling() {
         guard !exporting, let result, !scrolling else { return }
         guard result.height >= ScreenshotSignature.minimumHeight else {
-            notice = "长截图选区至少需要 \(ScreenshotSignature.minimumHeight) 像素高，请重新选区。"
+            outputError("长截图选区至少需要 \(ScreenshotSignature.minimumHeight) 像素高，请重新选区。")
             return
         }
         scrolling = true
@@ -332,12 +346,21 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
 
     private func showToolbar(scrolling: Bool = true) {
         guard let screen = selectedScreen, let selection else { return }
-        let panel = ScreenshotPanel(contentRect: CGRect(x: 0, y: 0, width: scrolling ? 440 : 520, height: 104),
-                                    styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.title = scrolling ? "滚动长截图" : "截图 · F3 贴图 / Enter 复制 / Esc 取消"; panel.level = .screenSaver
+        let size = scrolling ? CGSize(width: 440, height: 104) : ScreenshotActions.size
+        let panel = ScreenshotPanel(contentRect: CGRect(origin: .zero, size: size),
+                                    styleMask: scrolling ? [.titled, .nonactivatingPanel] : [.borderless, .nonactivatingPanel],
+                                    backing: .buffered, defer: false)
+        panel.level = .screenSaver
         panel.isFloatingPanel = true
-        if scrolling { panel.contentView = NSHostingView(rootView: ScreenshotScrollToolbar(controller: self)) }
-        else { panel.contentView = NSHostingView(rootView: ScreenshotActions(controller: self)) }
+        if scrolling {
+            panel.title = "滚动长截图"
+            panel.contentView = NSHostingView(rootView: ScreenshotScrollToolbar(controller: self))
+        } else {
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            panel.hasShadow = true
+            panel.contentView = NSHostingView(rootView: ScreenshotActions(controller: self))
+        }
         panel.setFrameOrigin(ScreenshotGeometry.toolbarOrigin(selection: selection, panel: panel.frame.size,
                                                              visible: screen.visibleFrame))
         toolbar = panel
@@ -359,7 +382,7 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
         let panel = ScreenshotPanel(contentRect: CGRect(x: 0, y: 0, width: 640, height: 500),
                                     styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         panel.title = "截图"; panel.level = .floating
-        panel.minSize = NSSize(width: 510, height: 300)
+        panel.minSize = NSSize(width: 280, height: 200)
         panel.contentView = NSHostingView(rootView: ScreenshotResultView(controller: self))
         panel.delegate = self
         center(panel, on: selectedScreen); resultPanel = panel
@@ -420,7 +443,12 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     private func outputError(_ message: String) {
-        if let studio { studio.error = message } else { notice = message }
+        if let studio { studio.error = message; return }
+        guard !message.isEmpty, let owner = toolbar ?? resultPanel else { return }
+        let alert = NSAlert()
+        alert.messageText = message
+        alert.addButton(withTitle: "好")
+        alert.beginSheetModal(for: owner)
     }
 
     func copyImage(_ edited: CGImage? = nil) {
@@ -477,14 +505,11 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
             return
         }
         let image = NSImage(cgImage: bitmap, size: size)
-        let width = min(max(180, image.size.width), screen.visibleFrame.width * 0.65)
-        let height = min(max(100, image.size.height), screen.visibleFrame.height * 0.65)
-        let panel = ScreenshotPanel(contentRect: CGRect(x: 0, y: 0, width: width, height: height),
-                                    styleMask: [.titled, .closable, .resizable, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.title = "贴图 · 拖动移动 / 滚轮缩放 / 双击关闭"; panel.level = .floating
-        panel.minSize = NSSize(width: 160, height: 100)
-        panel.contentView = ScreenshotPinnedView.makeView(image: image)
-        panel.delegate = self; center(panel, on: screen); pinned.append(panel)
+        let area = selection ?? screen.visibleFrame
+        let panel = ScreenshotPinnedView.makePanel(image: image, centeredAt: CGPoint(x: area.midX, y: area.midY),
+                                                    visible: screen.visibleFrame)
+        panel.delegate = self
+        pinned.append(panel)
         pinBytes[ObjectIdentifier(panel)] = bytes
         panel.orderFrontRegardless()
         cancel()
@@ -515,6 +540,7 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
         if let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier { lastExternalApp = app }
     }
     func cancel() {
+        windowRefresh?.invalidate(); windowRefresh = nil
         closeStudio(restore: false)
         generation += 1; capture?.stop(); capture = nil
         removeMonitors()

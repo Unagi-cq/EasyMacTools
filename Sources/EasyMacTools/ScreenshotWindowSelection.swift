@@ -1,8 +1,7 @@
 import AppKit
 
-/// Read-only snapshot taken before the screenshot overlays activate. The normal
-/// window metadata/filtering is shared with the switcher, without its AX or
-/// cross-Space queries. No title, app activation or additional permission needed.
+/// Screenshot targets include visible utility panels and popovers that should
+/// not be offered by the app switcher. No AX calls or window titles are needed.
 struct ScreenshotWindowSelection {
     struct Target: Equatable {
         let id: CGWindowID
@@ -13,7 +12,7 @@ struct ScreenshotWindowSelection {
     init(records: [WindowRecord], primaryTop: CGFloat, excludedPID: pid_t, eligiblePIDs: Set<pid_t>) {
         targets = records.sorted { $0.rank < $1.rank }.compactMap { record in
             guard record.pid != excludedPID, eligiblePIDs.contains(record.pid),
-                  record.onScreen, record.isNormalCandidate,
+                  record.onScreen, record.bounds.width >= 24, record.bounds.height >= 24,
                   record.bounds.minX.isFinite, record.bounds.minY.isFinite,
                   record.bounds.width.isFinite, record.bounds.height.isFinite else { return nil }
             let bounds = CGRect(x: record.bounds.minX, y: primaryTop - record.bounds.maxY,
@@ -23,22 +22,39 @@ struct ScreenshotWindowSelection {
     }
 
     static func current() -> Self {
-        let apps = NSWorkspace.shared.runningApplications.filter {
-            $0.activationPolicy == .regular && !$0.isHidden && !$0.isTerminated
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                              kCGNullWindowID) as? [[String: Any]] ?? []
+        let records = info.enumerated().compactMap { rank, row -> WindowRecord? in
+            guard let id = row[kCGWindowNumber as String] as? UInt32, id != 0,
+                  let pid = row[kCGWindowOwnerPID as String] as? pid_t, pid > 0,
+                  let level = row[kCGWindowLayer as String] as? Int,
+                  level >= 0, level <= NSWindow.Level.popUpMenu.rawValue,
+                  level != NSWindow.Level.mainMenu.rawValue,
+                  (row[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
+                  let data = row[kCGWindowBounds as String] as? [String: Any],
+                  let frame = CGRect(dictionaryRepresentation: data as CFDictionary) else { return nil }
+            return WindowRecord(id: id, pid: pid, title: "", bounds: frame, onScreen: true, rank: rank)
         }
-        let pids = Set(apps.map(\.processIdentifier))
-        return Self(records: WindowCatalog.records(appPIDs: pids, checkSpaces: false),
-                    primaryTop: NSScreen.screens.first?.frame.maxY ?? 0,
-                    excludedPID: ProcessInfo.processInfo.processIdentifier, eligiblePIDs: pids)
+        let owners = Set(records.map(\.pid)).filter { pid in
+            guard let app = NSRunningApplication(processIdentifier: pid),
+                  !app.isTerminated, !app.isHidden, app.activationPolicy != .prohibited else { return false }
+            return app.bundleIdentifier != "com.apple.dock" && app.bundleIdentifier != "com.apple.WindowManager"
+        }
+        return Self(records: records, primaryTop: NSScreen.screens.first?.frame.maxY ?? 0,
+                    excludedPID: ProcessInfo.processInfo.processIdentifier, eligiblePIDs: owners)
     }
 
-    func target(at point: CGPoint, on screen: CGRect) -> Target? {
-        guard screen.contains(point), let target = targets.first(where: { $0.bounds.contains(point) }) else { return nil }
-        // A window spanning mixed-scale displays is selected only on the display
-        // under the pointer, following the screenshot module's one-display rule.
-        let visible = target.bounds.intersection(screen)
-        guard visible.width >= 24, visible.height >= 24 else { return nil }
-        return Target(id: target.id, bounds: visible)
+    func target(at point: CGPoint, on screen: CGRect, hit: CGWindowID? = nil) -> Target? {
+        guard screen.contains(point) else { return nil }
+        var front: Target?
+        for target in targets where target.bounds.contains(point) {
+            let visible = target.bounds.intersection(screen)
+            guard visible.width >= 24, visible.height >= 24 else { continue }
+            let clipped = Target(id: target.id, bounds: visible)
+            if hit == nil || target.id == hit { return clipped }
+            if front == nil { front = clipped }
+        }
+        return front
     }
 }
 
