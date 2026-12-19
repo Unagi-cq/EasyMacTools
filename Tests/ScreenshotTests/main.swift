@@ -295,3 +295,71 @@ check(mood(idle: true) == .resting)
 check(DesktopCat.clamp(CGRect(x: -2000, y: 1190, width: 180, height: 150),
                        inside: CGRect(x: -1600, y: 100, width: 1600, height: 1100)) == CGPoint(x: -1600, y: 1050))
 print("PASS: desktop cat priority and multi-display bounds")
+
+do {
+    let long = solid(0, 1, 0, width: 100, height: 5000)
+    var settings = StudioStyle()
+    settings.angle = 0
+    settings.shadow = false
+    let native = StudioRenderer.render([long], style: settings, limit: nil)!
+    check(native.height > long.height && native.width > long.width)
+    check(StudioRenderer.render([long], style: settings, limit: 1080)?.height == 1080)
+    settings.format = .square
+    let huge = solid(0, 0, 1, width: 48, height: 24000)
+    check(StudioRenderer.layout([huge], style: settings, limit: nil)?.fitsBudget == false)
+    check(StudioRenderer.render([huge], style: settings, limit: nil) == nil)
+    let owner = NSObject()
+    let pin = StudioSession.Pin(id: ObjectIdentifier(owner), image: NSImage(cgImage: photos[1], size: .zero))
+    let session = StudioSession(original: photos[0], pins: [pin])
+    session.toggle(pin)
+    check(session.selected == [pin.id])
+    session.refresh { _ in check(false, "Superseded export should be discarded") }
+    session.remove(pin.id)
+    session.toggle(pin)
+    check(session.pins.isEmpty && session.selected.isEmpty && !session.rendering)
+    session.invalidate()
+    check(PinBudget.accepts(count: 11, used: 255 << 20, adding: 1 << 20))
+    check(!PinBudget.accepts(count: 12, used: 0, adding: 4))
+    check(!PinBudget.accepts(count: 2, used: 255 << 20, adding: 2 << 20))
+    print("PASS: native and limited studio output, canvas budget, removed pins and pin capacity")
+}
+
+do {
+    var granted = false
+    let access = ScreenAccess(preflight: { granted })
+    var updates: [Bool] = []
+    let subscription = access.changes.sink { updates.append(access.allowed) }
+    granted = true
+    check(access.refresh() && access.refresh())
+    granted = false
+    check(!access.refresh() && updates == [true, false])
+    subscription.cancel()
+    print("PASS: screen access changes are shared once per transition")
+}
+
+do {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("capture.png")
+    var results: [Result<Data, Error>] = []
+    for destination in [nil, file, dir] {
+        ScreenshotPNG.write(photos[0], to: destination) { result in
+            check(Thread.isMainThread)
+            results.append(result)
+        }
+    }
+    let deadline = Date().addingTimeInterval(10)
+    while results.count < 3 && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    check(results.count == 3)
+    let png = try results[0].get()
+    let saved = try Data(contentsOf: file)
+    let encoded = try results[1].get()
+    check(saved == encoded)
+    for data in [png, saved] {
+        let decoded = NSBitmapImageRep(data: data)
+        check(decoded?.pixelsWide == photos[0].width && decoded?.pixelsHigh == photos[0].height)
+    }
+    if case .success = results[2] { check(false, "Writing to a directory must fail") }
+    print("PASS: background PNG encoding, atomic file output, write failure and main-thread callbacks")
+}

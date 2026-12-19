@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- 新增区域截图、悬停预选窗口、可继续的滚动长截图和置顶贴图。默认按 F1 开始，支持自定义快捷键。
+- 截图美化支持背景、画框、透视和最多三图拼接。导出前可查看尺寸，选择 1080p、4K 或原尺寸排版。
+- PNG 编码和文件写入移至后台。贴图管理显示位图用量，达到 12 张或 256 MiB 后保留已有贴图并提示。编辑时关闭贴图会同步更新拼图。
+- 截图与切窗预览共用屏幕录制权限状态。新增可选立体窗口卡片、桌面黑猫和黑猫监控主题，更新应用图标和官网。
+
+**English highlights**
+
+- Capture a region or window, resume scrolling captures, pin results and style up to three images together.
+- Check output dimensions before exporting. PNG encoding and saving run in the background. Manage pinned images in Screenshot settings.
+- Screenshots and window previews share Screen Recording status. Optional depth cards, a desktop cat and a matching dashboard theme are available.
+
 ## v0.4.1 — 最近使用顺序与快捷键改进
 
 - 窗口按跨应用、跨屏幕的最近使用顺序排列，卡片右上角显示编号。按住 Alt 循环期间，仍在列表中的窗口保持相对顺序。

@@ -15,6 +15,8 @@
 - Region screenshots with a configurable global F1 shortcut, PNG copy/save, movable pinned windows and wheel-driven scrolling capture.
 - Optional Left Alt+Tab window switcher with numbered cards, a shared recent-focus order across displays, and customizable shortcuts.
 
+Development builds also offer independent toggles for the desktop cat, dashboard cat theme and switcher depth cards. Click the cat to toggle readings, drag to reposition it or right-click for options.
+
 Built with Swift, SwiftUI and AppKit, without third-party runtime dependencies. Monitoring and preferences stay on your Mac. Window switching is disabled by default.
 
 > v0.4.1 adds recent-focus ordering and numbered cards, and improves shortcut recording. See the [release notes](https://github.com/Unagi-cq/EasyMacTools/releases/tag/v0.4.1).
@@ -57,6 +59,10 @@ The switcher uses private SkyLight APIs, an optional AX-to-window-ID bridge, and
 Grant Screen Recording in Preferences → Screenshot. Press F1 (Fn/Globe+F1 if the keyboard uses media keys), or use the dashboard screenshot button. Hover to highlight the topmost window under the pointer and click to select it, or drag a custom region on any display (spanning windows are clipped to the current display), then use the toolbar beside the selection to copy/save PNG, cancel or pin it. Right-click or press Escape during selection to cancel. Press the capture shortcut again to refocus an existing capture. Enter/Cmd+C copies, Cmd+S saves and F3 pins the current result (F3 is local to capture results). Drag a pinned image to move it, scroll to zoom around the pointer, Ctrl+scroll to change opacity, or double-click/press Escape to close. Right-click offers original-size and fit-width actions. The shortcut is enabled by default, can be changed or disabled, and never changes macOS function-key settings. Accessibility is not required for screenshots.
 
 For scrolling capture, choose a region at least 32 pixels tall, click the scrolling capture button, place the pointer inside the region, scroll slowly and pause between movements, then click Done. The app waits up to one second for the screen to settle before assembling the image. Resume scrolling from the preview to extend the result. Cancelling that extension restores the previous image. Continuous frames are matched by overlapping content with at least about 25% overlap. Both directions and revisits are supported without repeating captured rows. Failed/ambiguous matches preserve the result and show guidance; return to the last captured position and try a smaller movement. Avoid sticky bars, animations, zooming or changing windows. Captures are limited to one display per selection, preserve that display's Retina scale, and stop at 24,000 pixels tall or 40 million pixels.
+
+Choose 美化 to style a capture or combine it with up to two pinned images. The 1080p and 4K options cap the long edge at 1,080 and 3,840 pixels respectively. 原尺寸排版 sizes the canvas from the source pixels before perspective effects. The canvas is limited to 40 million pixels and a 32,000-pixel long edge. Return to the original to save an unmodified image.
+
+PNG encoding and file writes run in the background. In Screenshot settings, check pinned bitmap usage, bring all pins forward or confirm closing them all. Close individual pins to free space when you reach 12 images or 256 MiB of bitmaps.
 
 ScreenCaptureKit excludes this app's own windows, captures no audio and runs only during an explicit capture. Images stay in memory unless copied to the clipboard or saved by the user. Pinned images remain until their windows close. Protected content may be unavailable.
 

@@ -119,7 +119,7 @@ struct ScreenshotResultView: View {
             }.background(Color.primary.opacity(0.035))
             Divider()
             VStack(alignment: .leading, spacing: 10) {
-                Text(controller.notice).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(controller.exporting ? "正在导出 PNG…" : controller.notice).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 HStack {
                     Button("取消") { controller.cancel() }.keyboardShortcut(.cancelAction)
                     Button("继续长截图") { controller.beginScrolling() }
@@ -128,7 +128,7 @@ struct ScreenshotResultView: View {
                     Button("固定") { controller.pinImage() }
                     Button("保存…") { controller.saveImage() }
                     Button("复制") { controller.copyImage() }.keyboardShortcut(.defaultAction)
-                }
+                }.disabled(controller.exporting)
             }.padding(14)
         }
     }
@@ -155,7 +155,7 @@ struct ScreenshotActions: View {
     @ObservedObject var controller: ScreenshotController
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(controller.notice).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            Text(controller.exporting ? "正在导出 PNG…" : controller.notice).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             HStack(spacing: 12) {
                 Button("取消") { controller.cancel() }
                 Button("滚动长截图") { controller.beginScrolling() }
@@ -164,7 +164,7 @@ struct ScreenshotActions: View {
                 Button { controller.pinImage() } label: { Label("贴图", systemImage: "pin") }.help("固定到屏幕（F3）")
                 Button { controller.saveImage() } label: { Image(systemName: "square.and.arrow.down") }.help("保存 PNG（Cmd+S）").accessibilityLabel("保存 PNG")
                 Button { controller.copyImage() } label: { Label("复制", systemImage: "doc.on.doc") }.help("复制 PNG（Enter 或 Cmd+C）")
-            }
+            }.disabled(controller.exporting)
         }.padding(14).frame(width: 520, height: 104)
     }
 }

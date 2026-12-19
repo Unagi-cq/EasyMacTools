@@ -25,7 +25,11 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
     @Published private(set) var shortcutDetail = "尚未注册"
     @Published private(set) var isRecordingShortcut = false
     @Published private(set) var recordingNotice = ""
-    @Published private(set) var screenRecording = CGPreflightScreenCaptureAccess()
+    @Published private(set) var exporting = false
+    @Published private(set) var pinBytes = [ObjectIdentifier: Int]()
+    var pinnedBytes: Int { pinBytes.values.reduce(0, +) }
+    func showPins() { pinned.forEach { $0.orderFrontRegardless() } }
+    func closePins() { pinned.forEach { $0.close() } }
     @Published private(set) var notice = ""
     @Published private(set) var image: NSImage?
     @Published private(set) var scrolling = false
@@ -83,8 +87,8 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
         observers.append(center.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             self?.cancel(); self?.shortcut.stop()
         })
-        observers.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.checkPermission()
+        observers.append(center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            ScreenAccess.shared.refresh()
         })
         observers.append(center.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self, self.busy else { return }
@@ -157,15 +161,6 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
         if restart, enabled { retryShortcut() }
     }
 
-    func checkPermission() { screenRecording = CGPreflightScreenCaptureAccess() }
-    func requestPermission() {
-        if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
-        checkPermission()
-    }
-    func openPermissionSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") { NSWorkspace.shared.open(url) }
-    }
-
     func begin() {
         guard !isRecordingShortcut else { return }
         if busy {
@@ -177,8 +172,7 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
             }
             return
         }
-        checkPermission()
-        guard screenRecording else {
+        guard ScreenAccess.shared.refresh() else {
             alert("截图需要屏幕录制权限。请在偏好设置 → 截图中授权，必要时重启当前 App。")
             return
         }
@@ -208,6 +202,7 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
     private func installSessionKeys() {
         let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.busy else { return event }
+            if self.exporting { return event }
             if let editor = self.editor {
                 guard event.window === editor, editor.attachedSheet == nil else { return event }
                 let modifiers = ShortcutFormat.carbonModifiers(from: event.modifierFlags)
@@ -290,7 +285,7 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func beginScrolling() {
-        guard let result, !scrolling else { return }
+        guard !exporting, let result, !scrolling else { return }
         guard result.height >= ScreenshotSignature.minimumHeight else {
             notice = "长截图选区至少需要 \(ScreenshotSignature.minimumHeight) 像素高，请重新选区。"
             return
@@ -372,7 +367,7 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     func openStudio() {
-        guard editor == nil, let result, !scrolling else { return }
+        guard !exporting, editor == nil, let result, !scrolling else { return }
         let pins = pinned.compactMap { panel -> StudioSession.Pin? in
             guard let scroll = panel.contentView as? NSScrollView,
                   let canvas = scroll.documentView as? ScreenshotPinnedCanvas else { return nil }
@@ -382,7 +377,7 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
         let panel = ScreenshotPanel(contentRect: CGRect(x: 0, y: 0, width: 750, height: 630),
                                     styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         panel.title = "截图美化"; panel.level = .floating
-        panel.minSize = NSSize(width: 540, height: 430)
+        panel.minSize = NSSize(width: 540, height: 500)
         panel.contentView = NSHostingView(rootView: StudioView(session: session, controller: self))
         panel.delegate = self
         studio = session; editor = panel
@@ -394,6 +389,7 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
 
     func closeStudio(restore: Bool = true) {
         guard let editor else { return }
+        if exporting { generation += 1; exporting = false }
         self.editor = nil
         studio?.invalidate(); studio = nil
         editor.delegate = nil
@@ -409,7 +405,7 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
     enum StudioAction { case save, copy, pin }
 
     func exportStudio(_ action: StudioAction) {
-        guard let studio, !studio.rendering, editor?.attachedSheet == nil else { return }
+        guard !exporting, let studio, !studio.rendering, editor?.attachedSheet == nil else { return }
         studio.refresh { [weak self] output in
             guard let self else { return }
             switch action {
@@ -418,7 +414,7 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
             case .pin:
                 let scale = self.selectedScreen?.backingScaleFactor ?? 1
                 let size = NSSize(width: CGFloat(output.width) / scale, height: CGFloat(output.height) / scale)
-                self.pinImage(NSImage(cgImage: output, size: size))
+                self.pinImage(output, size: size)
             }
         }
     }
@@ -429,32 +425,58 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
 
     func copyImage(_ edited: CGImage? = nil) {
         guard let result = edited ?? result else { return }
-        let bitmap = NSBitmapImageRep(cgImage: result)
-        guard let data = bitmap.representation(using: .png, properties: [:]) else { outputError("无法生成 PNG，请重试"); return }
-        NSPasteboard.general.clearContents()
-        if NSPasteboard.general.setData(data, forType: .png) { cancel() }
-        else { outputError("复制失败，请重试或保存到文件") }
+        exportPNG(result, to: nil)
+    }
+
+    private func exportPNG(_ bitmap: CGImage, to url: URL?) {
+        guard !exporting else { return }
+        exporting = true
+        outputError("")
+        let token = generation
+        ScreenshotPNG.write(bitmap, to: url) { [weak self] outcome in
+            guard let self, self.generation == token else { return }
+            self.exporting = false
+            switch outcome {
+            case .failure(let error):
+                self.outputError("导出失败：\(error.localizedDescription)")
+            case .success(let data):
+                if url == nil {
+                    NSPasteboard.general.clearContents()
+                    guard NSPasteboard.general.setData(data, forType: .png) else {
+                        self.outputError("复制失败，请重试或保存到文件")
+                        return
+                    }
+                }
+                self.cancel()
+            }
+        }
     }
 
     func saveImage(_ edited: CGImage? = nil) {
-        guard let result = edited ?? result, let resultPanel else { return }
+        guard !exporting, let result = edited ?? result, let resultPanel,
+              (editor ?? toolbar ?? resultPanel).attachedSheet == nil else { return }
         let token = generation
         let panel = NSSavePanel(); panel.allowedContentTypes = [.png]
         panel.nameFieldStringValue = "截图-\(DateFormatter.localizedString(from: Date(), dateStyle: .short, timeStyle: .medium).replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-"))).png"
         panel.beginSheetModal(for: editor ?? toolbar ?? resultPanel) { [weak self] response in
             guard response == .OK, let url = panel.url, let self, self.generation == token else { return }
-            do {
-                guard let data = NSBitmapImageRep(cgImage: result).representation(using: .png, properties: [:]) else {
-                    self.outputError("无法生成 PNG，请重试"); return
-                }
-                try data.write(to: url, options: .atomic)
-                self.cancel()
-            } catch { self.outputError("保存失败：\(error.localizedDescription)") }
+            self.exportPNG(result, to: url)
         }
     }
 
-    func pinImage(_ edited: NSImage? = nil) {
-        guard let image = edited ?? image, let screen = selectedScreen else { return }
+    func pinImage() {
+        guard let result, let image else { return }
+        pinImage(result, size: image.size)
+    }
+
+    private func pinImage(_ bitmap: CGImage, size: CGSize) {
+        guard !exporting, let screen = selectedScreen else { return }
+        let bytes = bitmap.bytesPerRow * bitmap.height
+        guard PinBudget.accepts(count: pinned.count, used: pinnedBytes, adding: bytes) else {
+            outputError("贴图已达上限（12 张或 256 MiB），请先关闭部分贴图。")
+            return
+        }
+        let image = NSImage(cgImage: bitmap, size: size)
         let width = min(max(180, image.size.width), screen.visibleFrame.width * 0.65)
         let height = min(max(100, image.size.height), screen.visibleFrame.height * 0.65)
         let panel = ScreenshotPanel(contentRect: CGRect(x: 0, y: 0, width: width, height: height),
@@ -462,7 +484,9 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
         panel.title = "贴图 · 拖动移动 / 滚轮缩放 / 双击关闭"; panel.level = .floating
         panel.minSize = NSSize(width: 160, height: 100)
         panel.contentView = ScreenshotPinnedView.makeView(image: image)
-        panel.delegate = self; center(panel, on: screen); pinned.append(panel); panel.orderFrontRegardless()
+        panel.delegate = self; center(panel, on: screen); pinned.append(panel)
+        pinBytes[ObjectIdentifier(panel)] = bytes
+        panel.orderFrontRegardless()
         cancel()
     }
 
@@ -471,7 +495,8 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
         if panel === editor { closeStudio() }
         else if panel === resultPanel { cancel() }
         else {
-            studio?.remove(panel)
+            studio?.remove(ObjectIdentifier(panel))
+            pinBytes.removeValue(forKey: ObjectIdentifier(panel))
             pinned.removeAll { $0 === panel }
         }
     }
@@ -497,7 +522,7 @@ final class ScreenshotController: NSObject, ObservableObject, NSWindowDelegate {
         toolbar?.close(); toolbar = nil
         overlays.forEach { $0.close() }; overlays.removeAll()
         selection = nil; selectedScreen = nil; result = nil; image = nil; scrollingResult = nil
-        scrolling = false; finishing = false; busy = false
+        scrolling = false; finishing = false; exporting = false; busy = false
         if NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
             previousApp?.activate(options: [])
         }

@@ -37,6 +37,8 @@ struct SettingsView: View {
     @ObservedObject var preferences: Preferences
     @ObservedObject var switcher: WindowSwitcher
     @ObservedObject var navigation: SettingsWindow
+    @ObservedObject private var screenAccess = ScreenAccess.shared
+    @State private var confirmClosePins = false
     @ObservedObject private var screenshots = ScreenshotController.shared
     @State private var loginStatus = SMAppService.mainApp.status
     @State private var loginError = ""
@@ -101,12 +103,12 @@ struct SettingsView: View {
         }
         .onAppear {
             refreshLogin()
-            screenshots.checkPermission()
+            screenAccess.refresh()
             if page == .switcher { switcher.checkPermissions() }
         }
         .onChange(of: page) { newPage in
             if newPage != .screenshot { screenshots.endShortcutRecording() }
-            else { screenshots.checkPermission() }
+            else { screenAccess.refresh() }
             if newPage == .switcher { switcher.checkPermissions() }
             else if switcher.isRecordingShortcut { switcher.endShortcutRecording() }
         }
@@ -117,7 +119,7 @@ struct SettingsView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshLogin()
-            screenshots.checkPermission()
+            screenAccess.refresh()
             if page == .switcher { switcher.checkPermissions() }
         }
     }
@@ -301,7 +303,7 @@ struct SettingsView: View {
                     if !switcher.lastSwitchResult.isEmpty { Text(switcher.lastSwitchResult) }
                     WindowPreviewPermissionStatus(store: switcher.previews)
                     Text(switcher.applicationPath).font(.caption.monospaced()).textSelection(.enabled)
-                    if !switcher.trusted || !switcher.screenRecording {
+                    if !switcher.trusted || !screenAccess.allowed {
                         Text("若授权未生效，请在系统设置移除旧条目，添加当前 App 后重启。")
                     }
                     HStack {
@@ -345,6 +347,16 @@ struct SettingsView: View {
                 Text("进入截图后，鼠标悬停可预选窗口，单击确认；拖动可自由框选。跨屏窗口仅选择鼠标所在屏幕内的部分。").font(.caption).foregroundStyle(.secondary)
                 Button("开始区域截图") { screenshots.begin() }.disabled(screenshots.busy || screenshots.isRecordingShortcut)
             }
+            section("贴图管理") {
+                Text("已固定 \(screenshots.pinBytes.count) / 12 张 · 位图约 \(screenshots.pinnedBytes / 1_048_576) / 256 MiB")
+                HStack {
+                    Button("显示全部") { screenshots.showPins() }
+                    Button("关闭全部…") { confirmClosePins = true }
+                        .confirmationDialog("关闭所有贴图？未保存的贴图将丢失。", isPresented: $confirmClosePins) {
+                            Button("关闭全部", role: .destructive) { screenshots.closePins() }
+                        }
+                }.disabled(screenshots.pinBytes.isEmpty)
+            }
             section("截图美化") {
                 Text("截图后选择“美化”，调整背景、角度和画幅，或加入最多两张已固定的贴图。返回原图后仍可继续长截图。")
                     .font(.callout)
@@ -356,11 +368,11 @@ struct SettingsView: View {
             }.font(.callout)
             section("屏幕录制权限") {
                 HStack {
-                    Text(screenshots.screenRecording ? "已授权" : "未授权").foregroundStyle(screenshots.screenRecording ? Color.green : Color.orange)
+                    Text(screenAccess.allowed ? "已授权" : "未授权").foregroundStyle(screenAccess.allowed ? Color.green : Color.orange)
                     Spacer()
-                    Button("系统设置") { screenshots.openPermissionSettings() }
-                    if !screenshots.screenRecording { Button("授权") { screenshots.requestPermission() } }
-                    Button("重新检测") { screenshots.checkPermission() }
+                    Button("系统设置") { screenAccess.openSettings() }
+                    if !screenAccess.allowed { Button("授权") { screenAccess.request() } }
+                    Button("重新检测") { screenAccess.refresh() }
                 }
                 Text("截图使用屏幕录制权限；无需额外开启辅助功能。授权后若仍无法捕获，请重启当前 App。")
                     .font(.caption).foregroundStyle(.secondary)
@@ -380,11 +392,11 @@ struct SettingsView: View {
             HStack {
                 Text("屏幕录制")
                 Spacer()
-                Text(switcher.screenRecording ? "已授权" : "未授权").foregroundStyle(switcher.screenRecording ? Color.green : Color.orange)
-                Button("设置") { switcher.openScreenRecordingSettings() }
-                if !switcher.screenRecording { Button("授权") { switcher.requestScreenRecording() } }
+                Text(screenAccess.allowed ? "已授权" : "未授权").foregroundStyle(screenAccess.allowed ? Color.green : Color.orange)
+                Button("设置") { screenAccess.openSettings() }
+                if !screenAccess.allowed { Button("授权") { switcher.requestScreenRecording() } }
             }
-            if !switcher.trusted || (switcher.previewsEnabled && !switcher.screenRecording) {
+            if !switcher.trusted || (switcher.previewsEnabled && !screenAccess.allowed) {
                 Text("辅助功能用于精确切换窗口；屏幕录制用于窗口预览和截图。")
                     .font(.caption).foregroundStyle(.secondary)
             }

@@ -13,7 +13,8 @@ final class WindowSwitcher: ObservableObject {
     }
     let previews = WindowPreviewStore()
     @Published private(set) var previewsEnabled = UserDefaults.standard.object(forKey: "switcherPreviewsEnabled") as? Bool ?? true
-    @Published private(set) var screenRecording = CGPreflightScreenCaptureAccess()
+    private var screenRecording: Bool { ScreenAccess.shared.allowed }
+    private var screenSubscription: AnyCancellable?
     @Published private(set) var showMinimizedWindows = UserDefaults.standard.bool(forKey: "switcherShowMinimizedWindows")
     @Published private(set) var cardSize = SwitcherCardSize(rawValue: UserDefaults.standard.string(forKey: "switcherCardSize") ?? "") ?? .medium
     @Published private(set) var shortcutKeyCode: UInt32
@@ -91,6 +92,15 @@ final class WindowSwitcher: ObservableObject {
         shortcutKeyCode = shortcut.keyCode
         shortcutModifiers = shortcut.modifiers
         focusTracker.onFocus = { [weak self] id in self?.windowRecency.recordFocus(id) }
+        screenSubscription = ScreenAccess.shared.changes.sink { [weak self] in
+            guard let self else { return }
+            if self.active {
+                self.updatePanelLayout()
+                self.previews.begin(targets: self.targets, selected: self.selected, allowed: self.previewsEnabled && self.screenRecording)
+            }
+            self.invalidateCatalog()
+            if self.enabled { self.refreshCatalog() }
+        }
         setPermissionPolling(enabled)
         let center = NSWorkspace.shared.notificationCenter
         workspaceObservers.append(center.addObserver(
@@ -285,9 +295,9 @@ final class WindowSwitcher: ObservableObject {
     }
 
     func requestScreenRecording() {
-        guard !CGPreflightScreenCaptureAccess() else { checkPermissions(); return }
+        guard !ScreenAccess.shared.refresh() else { checkPermissions(); return }
         finish(commit: false)
-        _ = CGRequestScreenCaptureAccess()
+        ScreenAccess.shared.request()
         checkPermissions()
     }
 
@@ -296,12 +306,6 @@ final class WindowSwitcher: ObservableObject {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
         checkPermissions()
-    }
-
-    func openScreenRecordingSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
-            NSWorkspace.shared.open(url)
-        }
     }
 
     func openAccessibilitySettings() {
@@ -326,25 +330,16 @@ final class WindowSwitcher: ObservableObject {
         // Use only the official process trust check for the permission badge.
         // A successful read of our OWN frontmost app is not proof of AX trust.
         let axAvailable = AXIsProcessTrusted()
-        let screenAllowed = CGPreflightScreenCaptureAccess()
+        ScreenAccess.shared.refresh()
         let accessibilityChanged = trusted != axAvailable
-        let screenRecordingChanged = screenRecording != screenAllowed
         if accessibilityChanged {
             trusted = axAvailable
             updateFocusTracking()
             ShortcutTrace.write("AX process trust changed: \(axAvailable); Carbon remains \(listening ? "registered" : "unregistered")")
         }
-        if screenRecordingChanged {
-            screenRecording = screenAllowed
-            ShortcutTrace.write("Screen Recording process access changed: \(screenAllowed)")
-            if active {
-                updatePanelLayout()
-                previews.begin(targets: targets, selected: selected, allowed: previewsEnabled && screenAllowed)
-            }
-        }
         let inputAllowed = CGPreflightListenEventAccess()
         if inputMonitoring != inputAllowed { inputMonitoring = inputAllowed }
-        if accessibilityChanged || screenRecordingChanged {
+        if accessibilityChanged {
             invalidateCatalog()
             refreshCatalog()
         }

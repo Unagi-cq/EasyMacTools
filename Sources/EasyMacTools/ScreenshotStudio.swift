@@ -34,8 +34,27 @@ enum StudioRenderer {
     private static let space = CGColorSpace(name: CGColorSpace.sRGB)!
     private static let perspective = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
 
-    static func render(_ images: [CGImage], style: StudioStyle, limit: Int = 3840) -> CGImage? {
-        guard !images.isEmpty, images.count <= 3, (1...3840).contains(limit) else { return nil }
+    enum Resolution: String, CaseIterable {
+        case light = "1080p", standard = "4K", native = "原尺寸排版"
+        var limit: Int? {
+            switch self {
+            case .light: return 1080
+            case .standard: return 3840
+            case .native: return nil
+            }
+        }
+    }
+
+    struct Layout {
+        let row, height, layoutWidth, layoutHeight, gap: CGFloat
+        let cardWidths: [CGFloat]
+        let w, h: Int
+        var fitsBudget: Bool { max(w, h) <= 32_000 && w <= 40_000_000 / h }
+    }
+
+    static func layout(_ images: [CGImage], style: StudioStyle, limit: Int?) -> Layout? {
+        guard !images.isEmpty, images.count <= 3 else { return nil }
+        if let limit, !(1...3840).contains(limit) { return nil }
         let laptop = style.frame == .laptop
         // Layout in points with a common photo height, preserving the entire photo in every frame.
         let widths = images.map { laptop ? 1600 : 1000 * CGFloat($0.width) / CGFloat($0.height) }
@@ -52,14 +71,34 @@ enum StudioRenderer {
         case .square: ratio = 1
         case .portrait: ratio = 0.8
         }
-        let target = min(limit, max(1600, images.map { max($0.width, $0.height) }.reduce(0, +) * 5 / 4))
+        let target: Int
+        if let limit {
+            target = min(limit, max(1600, images.map { max($0.width, $0.height) }.reduce(0, +) * 5 / 4))
+        } else {
+            // Preserve at least one layout pixel per source pixel before applying perspective.
+            let scale = images.reduce(CGFloat.zero) { value, image in
+                let vertical = CGFloat(image.height) / (laptop ? height * 0.864 : 1000)
+                let horizontal = laptop ? CGFloat(image.width) / (1900 * 0.842 - height * 0.056) : 0
+                return max(value, vertical, horizontal)
+            }
+            let canvasHeight = max(layoutHeight, layoutWidth / ratio) * scale
+            target = Int(ceil(canvasHeight * max(1, ratio)))
+        }
         let w = ratio >= 1 ? target : max(1, Int((CGFloat(target) * ratio).rounded()))
         let h = ratio >= 1 ? max(1, Int((CGFloat(target) / ratio).rounded())) : target
+        return Layout(row: row, height: height, layoutWidth: layoutWidth, layoutHeight: layoutHeight,
+                      gap: gap, cardWidths: cardWidths, w: w, h: h)
+    }
+
+    static func render(_ images: [CGImage], style: StudioStyle, limit: Int? = 3840) -> CGImage? {
+        guard let plan = layout(images, style: style, limit: limit), plan.fitsBudget else { return nil }
+        let w = plan.w, h = plan.h, row = plan.row, height = plan.height
+        let cardWidths = plan.cardWidths, gap = plan.gap
         guard let canvas = context(w, h), let gradient = CGGradient(colorsSpace: space,
             colors: style.palette.colors as CFArray, locations: [0,1]) else { return nil }
         let W = CGFloat(w), H = CGFloat(h)
         canvas.drawLinearGradient(gradient, start: CGPoint(x: 0, y: H), end: CGPoint(x: W, y: 0), options: [])
-        let scale = min(W / layoutWidth, H / layoutHeight)
+        let scale = min(W / plan.layoutWidth, H / plan.layoutHeight)
         var x = (W - row * scale) / 2
         let y = (H - height * scale) / 2
         for (index, image) in images.enumerated() {
@@ -158,6 +197,11 @@ final class StudioSession: ObservableObject {
         let id: ObjectIdentifier
         let image: NSImage
     }
+    @Published var resolution = StudioRenderer.Resolution.standard
+    private var inputs: [CGImage] = []
+    var outputLayout: StudioRenderer.Layout? {
+        StudioRenderer.layout(inputs, style: style, limit: resolution.limit)
+    }
     @Published var style = StudioStyle() { didSet { refresh() } }
     @Published private(set) var preview: NSImage?
     @Published private(set) var pins: [Pin]
@@ -181,13 +225,13 @@ final class StudioSession: ObservableObject {
     }
 
     func toggle(_ pin: Pin) {
+        guard pins.contains(where: { $0.id == pin.id }) else { return }
         if selected.contains(pin.id) { selected.removeAll { $0 == pin.id } }
         else if selected.count < 2 { selected.append(pin.id) }
         refresh()
     }
 
-    func remove(_ panel: NSPanel) {
-        let id = ObjectIdentifier(panel)
+    func remove(_ id: ObjectIdentifier) {
         pins.removeAll { $0.id == id }
         if selected.contains(id) {
             selected.removeAll { $0 == id }
@@ -206,7 +250,7 @@ final class StudioSession: ObservableObject {
         let token = generation, style = style
         rendering = export != nil
         error = ""
-        var inputs = [original]
+        inputs = [original]
         for id in selected {
             guard let pin = pins.first(where: { $0.id == id }),
                   let cg = pin.image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
@@ -215,8 +259,14 @@ final class StudioSession: ObservableObject {
             inputs.append(cg)
         }
         let images = inputs
+        let limit = export == nil ? 1100 : resolution.limit
+        if export != nil, outputLayout?.fitsBudget != true {
+            rendering = false
+            error = "超出画布上限，请选择 4K 或 1080p。"
+            return
+        }
         let work = BlockOperation { [weak self] in
-            let output = StudioRenderer.render(images, style: style, limit: export == nil ? 1100 : 3840)
+            let output = StudioRenderer.render(images, style: style, limit: limit)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == token else { return }
                 self.rendering = false
@@ -235,7 +285,7 @@ final class StudioSession: ObservableObject {
 
 struct StudioView: View {
     @ObservedObject var session: StudioSession
-    let controller: ScreenshotController
+    @ObservedObject var controller: ScreenshotController
     var body: some View {
         VStack(spacing: 12) {
             ZStack {
@@ -272,33 +322,43 @@ struct StudioView: View {
                         Text("拼图 \(session.selected.count)/2").font(.caption)
                         ScrollView(.horizontal) {
                             HStack {
-                                ForEach(session.pins) { pin in
+                                ForEach(Array(session.pins.enumerated()), id: \.element.id) { index, pin in
                                     Button { session.toggle(pin) } label: {
                                         Image(nsImage: pin.image).resizable().scaledToFit().frame(width: 58, height: 38)
                                             .overlay(RoundedRectangle(cornerRadius: 4)
                                                 .strokeBorder(session.selected.contains(pin.id) ? Color.accentColor : .clear, lineWidth: 3))
                                     }.buttonStyle(.plain)
                                         .disabled(session.selected.count >= 2 && !session.selected.contains(pin.id))
-                                        .accessibilityLabel("选择贴图 \(session.pins.firstIndex { $0.id == pin.id }! + 1)")
+                                        .accessibilityLabel("选择贴图 \(index + 1)")
                                 }
                             }
                         }.frame(height: 44)
                     }
                 }
-            }.disabled(session.rendering)
+                HStack {
+                    Picker("导出", selection: $session.resolution) {
+                        ForEach(StudioRenderer.Resolution.allCases, id: \.self) { Text($0.rawValue) }
+                    }.pickerStyle(.segmented)
+                    if let plan = session.outputLayout {
+                        Text("\(plan.w) × \(plan.h) px").monospacedDigit().font(.caption)
+                    }
+                }
+            }.disabled(session.rendering || controller.exporting)
             Divider()
             HStack {
                 Button("返回原图") { controller.closeStudio() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                if session.rendering { ProgressView().controlSize(.small) }
+                if session.rendering || controller.exporting { ProgressView().controlSize(.small) }
                 Group {
                     Button("贴图") { controller.exportStudio(.pin) }
                     Button("保存…") { controller.exportStudio(.save) }.keyboardShortcut("s")
                     Button("复制") { controller.exportStudio(.copy) }.keyboardShortcut(.defaultAction)
-                }.disabled(session.rendering)
+                }.disabled(session.rendering || controller.exporting || session.outputLayout?.fitsBudget != true)
             }
-            Text(session.error.isEmpty ? "PNG · 长边最多 3840 像素 · 返回保留原图" : session.error)
+            Text(controller.exporting ? "正在导出 PNG…" : !session.error.isEmpty ? session.error :
+                 session.outputLayout?.fitsBudget == false ? "超出 4000 万像素或长边 32000 像素上限，请降低分辨率。" :
+                 "PNG · 原尺寸按源图像素排版，透视会改变比例 · 返回保留原图")
                 .font(.caption).foregroundStyle(session.error.isEmpty ? Color.secondary : .orange)
-        }.padding(16)
+        }.padding(16).disabled(controller.exporting)
     }
 }

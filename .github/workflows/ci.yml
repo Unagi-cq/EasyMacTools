@@ -32,3 +32,4 @@ jobs:
           plutil -lint dist/EasyMacTools.app/Contents/Info.plist
           codesign --verify --strict dist/EasyMacTools.app
           test -f dist/EasyMacTools.app/Contents/Resources/AppIcon.icns
+          test -s dist/EasyMacTools.app/Contents/Resources/CatHead.png
