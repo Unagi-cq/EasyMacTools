@@ -13,13 +13,13 @@
 - Display CPU, memory, battery and network together in the menu bar. Fixed-width readings keep the layout stable when values or units change. Configure modules, order, icons, fonts and refresh intervals.
 - Login item integration and a standalone preferences window.
 - Region screenshots with a configurable global F1 shortcut, PNG copy/save, movable pinned windows and wheel-driven scrolling capture.
-- Optional Left Alt+Tab window switcher with numbered cards, a shared recent-focus order across displays, and customizable shortcuts.
+- Optional Left Alt+Tab window switcher with numbered cards, a shared recent-focus order across Spaces and displays, and customizable shortcuts.
 
 Preferences include independent toggles for the desktop cat, dashboard cat theme and switcher depth cards. Click the cat to toggle readings, drag to reposition it or right-click for options.
 
 Built with Swift, SwiftUI and AppKit, without third-party runtime dependencies. Monitoring and preferences stay on your Mac. Window switching is disabled by default.
 
-> v0.5.1 improves floating panel selection and pinned images. The screenshot toolbar uses native Liquid Glass on macOS 26 and later. See the [release notes](https://github.com/Unagi-cq/EasyMacTools/releases/tag/v0.5.1).
+> [v0.5.2](https://github.com/Unagi-cq/EasyMacTools/releases/tag/v0.5.2) improves switching across Spaces and recent-window ordering, filters out Chrome’s fullscreen toolbar and makes similar project names easier to tell apart.
 
 ## Getting started
 
@@ -46,7 +46,9 @@ An ad-hoc signed rebuild can require fresh permission grants. If macOS Settings 
 
 - Hold Left Alt (Option) and press Tab repeatedly to cycle through windows.
 - Release Left Alt to confirm.
-- Card numbers show the order in which Tab selects windows. Windows share one recent-focus order across apps and displays. Remaining windows keep their relative order while you cycle.
+- Card numbers show the order in which Tab selects windows. Windows share one recent-focus order across apps, Spaces and displays. Remaining windows keep their relative order while you cycle.
+
+When a title does not fit, the switcher can shorten a shared prefix. For example, `company-platform-api` and `company-platform-web` become `…api` and `…web`. Compact mode also shows up to two lines of the selected title below the cards.
 
 Record a custom shortcut or reset to the default in Preferences. Key labels follow the active keyboard layout. The recorder flags reserved or occupied combinations and restores your previous shortcut if you press Escape, leave Settings, or wait 15 seconds. If macOS rejects an Option-only combination, try Control+Option+Tab. Upgrades migrate the old Command+Tab default and preserve other saved combinations.
 

@@ -43,6 +43,7 @@ document.querySelectorAll("[data-module]").forEach((input) => {
 
 document.querySelectorAll(".window-card").forEach((button) => {
   button.addEventListener("click", () => {
+    document.getElementById("window-selection").textContent = button.dataset.windowTitle;
     document.querySelectorAll(".window-card").forEach((item) => {
       item.classList.toggle("selected", item === button);
       item.setAttribute("aria-pressed", String(item === button));

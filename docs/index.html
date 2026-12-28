@@ -335,7 +335,7 @@
               <svg class="icon"><use href="#i-window" /></svg
               ><span
                 ><strong>窗口之间，流畅切换</strong
-                ><small>可选的窗口级左 Alt + Tab</small></span
+                ><small>左 Alt + Tab 跨桌面切换</small></span
               ><span class="tab-indicator" aria-hidden="true"></span>
             </button>
           </div>
@@ -438,37 +438,39 @@
                     class="window-card selected"
                     type="button"
                     aria-pressed="true"
-                    aria-label="选择第 1 项，设计文稿"
+                    data-window-title="company-platform-api"
+                    aria-label="选择第 1 项，company-platform-api，桌面 1"
                   >
                     <span class="window-titlebar" aria-hidden="true">
                       <i></i><i></i><i></i><span class="window-order">1</span>
                     </span
                     ><span class="window-art art-design"><span></span></span
-                    ><strong>设计文稿</strong><small>窗口示例</small></button
+                    ><strong>…api</strong><small>桌面 1</small></button
                   ><button
                     class="window-card"
                     type="button"
                     aria-pressed="false"
-                    aria-label="选择第 2 项，项目代码"
+                    data-window-title="company-platform-web"
+                    aria-label="选择第 2 项，company-platform-web，桌面 2"
                   >
                     <span class="window-titlebar" aria-hidden="true">
                       <i></i><i></i><i></i><span class="window-order">2</span>
                     </span
                     ><span class="window-art art-code"
                       ><i></i><i></i><i></i><i></i></span
-                    ><strong>项目代码</strong><small>窗口示例</small>
+                    ><strong>…web</strong><small>桌面 2</small>
                   </button>
                 </div>
-                <span class="demo-label">点击切换示例窗口</span>
+                <span class="demo-label" id="window-selection" aria-live="polite">company-platform-api</span>
               </div>
               <div class="panel-copy">
                 <span class="mini-label">窗口切换 · 实验性功能</span>
-                <h3>先切回刚用过的窗口</h3>
+                <h3>跨桌面切回刚用过的窗口</h3>
                 <p>
-                  不同应用和屏幕上的窗口按最近使用顺序一起排列。按住 <kbd>左 Alt</kbd> 连续按 <kbd>Tab</kbd> 按编号循环，松开 Alt 即可切到选中的窗口。
+                  不同桌面和显示器上的窗口按最近使用顺序排列。按住 <kbd>左 Alt</kbd> 连续按 <kbd>Tab</kbd> 按编号循环，松开 Alt 即可切到选中的窗口。
                 </p>
                 <p class="detail-note">
-                  在「偏好设置 → 窗口切换」中开启，自定义快捷键并查看权限。精确聚焦需要辅助功能权限，卡片预览需要屏幕录制权限。
+                  点击示例卡片，查看同前缀项目的原始标题。在「偏好设置 → 窗口切换」中开启。精确聚焦需要辅助功能权限，卡片预览需要屏幕录制权限。
                 </p>
               </div>
             </div>
@@ -637,7 +639,11 @@ open dist/EasyMacTools.app</code></pre>
             </p>
           </details>
           <details>
-            <summary>v0.5.1 的截图工具栏和贴图有什么变化？</summary>
+            <summary>v0.5.2 如何区分不同桌面上的窗口？</summary>
+            <p>切换器会分别列出同一应用的多个窗口，过滤 Chrome 全屏工具栏。长标题放不下时会优先省略共同前缀，小尺寸面板底部可显示两行原始标题。跨桌面切换需要辅助功能权限，系统更新可能影响兼容性。</p>
+          </details>
+          <details>
+            <summary>截图工具栏和贴图有什么功能？</summary>
             <p>截图时可预选小型浮窗和菜单栏应用面板。选区旁的单排图标在 macOS 26 及以上使用 Liquid Glass，悬停可查看功能名。按 F3 可将截图固定在原位，贴图带细边框和阴影，双击即可关闭。</p>
           </details>
           <details>
