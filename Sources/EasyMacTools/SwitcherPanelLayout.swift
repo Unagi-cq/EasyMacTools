@@ -29,6 +29,25 @@ enum SwitcherCardSize: String, CaseIterable, Identifiable {
     }
 }
 
+enum SwitcherTitles {
+    // The longest shared prefix of any distinct title occurs with a sorted neighbor.
+    static func abbreviated(_ titles: [String]) -> [String: String] {
+        let sorted = Set(titles).sorted()
+        var offsets: [String: Int] = [:]
+        for (left, right) in zip(sorted, sorted.dropFirst()) {
+            let count = zip(left, right).prefix { $0 == $1 }.count
+            guard count >= 3 else { continue }
+            for title in [left, right] where count > offsets[title, default: 0] {
+                offsets[title] = count
+            }
+        }
+        return offsets.reduce(into: [:]) { result, item in
+            let suffix = item.key.dropFirst(item.value)
+            if !suffix.isEmpty { result[item.key] = "…" + suffix }
+        }
+    }
+}
+
 struct SwitcherPanelLayout: Equatable {
     static let shadowInset: CGFloat = 7
     static let gridPadding: CGFloat = 12
@@ -37,6 +56,7 @@ struct SwitcherPanelLayout: Equatable {
     static let titleHeight: CGFloat = 30
     static let titleSpacing: CGFloat = 8
 
+    let selectionHeight: CGFloat
     let panelSize: CGSize
     let cardWidth: CGFloat
     let cardHeight: CGFloat
@@ -52,7 +72,10 @@ struct SwitcherPanelLayout: Equatable {
         self.showsPreviews = showsPreviews
         let edge = 2 * (Self.shadowInset + Self.gridPadding)
         let availableWidth = max(1, min(1700, visibleSize.width - 44) - edge)
-        let availableHeight = max(1, visibleSize.height - 44 - edge)
+        let totalHeight = max(1, visibleSize.height - 44 - edge)
+        let footer: CGFloat = size == .low && windowCount > 1 && totalHeight >= 150 ? 44 : 0
+        selectionHeight = footer
+        let availableHeight = totalHeight - footer
         let count = max(1, windowCount)
         let gap = Self.cardSpacing
         let preferredWidth = size.width(showsPreviews: showsPreviews)
@@ -100,6 +123,6 @@ struct SwitcherPanelLayout: Equatable {
         rowCount = measured.rows
         visibleRows = measured.visible
         panelSize = CGSize(width: cardWidth * CGFloat(columnCount) + gap * CGFloat(columnCount - 1) + edge,
-                           height: cardHeight * CGFloat(visibleRows) + gap * CGFloat(visibleRows - 1) + edge)
+                           height: cardHeight * CGFloat(visibleRows) + gap * CGFloat(visibleRows - 1) + edge + footer)
     }
 }

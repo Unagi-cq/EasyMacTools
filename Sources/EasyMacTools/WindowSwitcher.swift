@@ -38,7 +38,13 @@ final class WindowSwitcher: ObservableObject {
     @Published private(set) var lastShortcut: Date?
     var applicationPath: String { Bundle.main.bundleURL.path }
     @Published private(set) var listening = false
-    @Published private(set) var targets: [SwitchTarget] = []
+    @Published private(set) var targets: [SwitchTarget] = [] {
+        didSet {
+            abbreviatedTitles = Dictionary(grouping: targets, by: { $0.app.processIdentifier })
+                .mapValues { SwitcherTitles.abbreviated($0.map(\.title)) }
+        }
+    }
+    private(set) var abbreviatedTitles: [pid_t: [String: String]] = [:]
     @Published private(set) var panelLayout = SwitcherPanelLayout(visibleSize: CGSize(width: 900, height: 600),
                                                                  windowCount: 0, showsPreviews: false)
     @Published private(set) var selected = 0 {
@@ -730,6 +736,7 @@ struct SwitcherView: View {
 
     var body: some View {
         SwitcherGrid(layout: switcher.panelLayout, targets: switcher.targets, selected: switcher.selected,
+                      abbreviatedTitles: switcher.abbreviatedTitles,
                       images: previews.images, unavailable: previews.unavailable, notice: previews.notice,
                       emptyMessage: switcher.lastSwitchResult, depthCards: switcher.depthCards, choose: switcher.choose)
     }
@@ -742,6 +749,7 @@ struct SwitcherGrid: View {
     let layout: SwitcherPanelLayout
     let targets: [SwitchTarget]
     let selected: Int
+    let abbreviatedTitles: [pid_t: [String: String]]
     let images: [String: NSImage]
     let unavailable: Set<String>
     let notice: String
@@ -756,7 +764,7 @@ struct SwitcherGrid: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
-        Group {
+        VStack(spacing: 0) {
             if targets.isEmpty {
                 Text(emptyMessage.isEmpty ? "没有可切换窗口" : emptyMessage)
                     .font(.system(size: 15, weight: .medium))
@@ -774,6 +782,16 @@ struct SwitcherGrid: View {
                     .onAppear { centerSelection(using: proxy) }
                     .onChange(of: selectedID) { _ in centerSelection(using: proxy) }
                     .onChange(of: layout) { _ in centerSelection(using: proxy) }
+                }
+                if layout.selectionHeight > 0, targets.indices.contains(selected) {
+                    Text(verbatim: targets[selected].title)
+                        .font(.system(size: 14, weight: .medium))
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, SwitcherPanelLayout.gridPadding)
+                        .padding(.bottom, 8)
+                        .frame(height: layout.selectionHeight)
                 }
             }
         }
@@ -804,10 +822,16 @@ struct SwitcherGrid: View {
             VStack(alignment: .leading, spacing: layout.showsPreviews ? SwitcherPanelLayout.titleSpacing : 5) {
                 HStack(spacing: 9) {
                     appIcon(target, size: min(30, max(19, layout.cardWidth / 13)))
-                    Text(target.title)
-                        .font(.system(size: min(22, max(13, layout.cardWidth / 19 + 4)), weight: .semibold))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    ViewThatFits(in: .horizontal) {
+                        Text(verbatim: target.title).fixedSize()
+                        if let short = abbreviatedTitles[target.app.processIdentifier]?[target.title] {
+                            Text(verbatim: short).truncationMode(.tail)
+                        } else {
+                            Text(verbatim: target.title).truncationMode(.middle)
+                        }
+                    }
+                    .font(.system(size: min(22, max(13, layout.cardWidth / 19 + 4)), weight: .semibold))
+                    .lineLimit(1)
                     Spacer(minLength: 0)
                     if depthCards, let display = displayNumber(target) {
                         Label(String(display), systemImage: "display").font(.caption2).fixedSize()

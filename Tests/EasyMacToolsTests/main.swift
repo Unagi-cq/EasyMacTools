@@ -1,10 +1,21 @@
 import Foundation
 
+let projects = ["company-platform-api – Main.kt", "company-platform-web – Main.kt", "Other"]
+let shortened = SwitcherTitles.abbreviated(projects + [projects[0]])
+precondition(shortened[projects[0]] == "…api – Main.kt")
+precondition(shortened[projects[1]] == "…web – Main.kt")
+precondition(shortened["Other"] == nil)
+precondition(SwitcherTitles.abbreviated(["项目👩‍💻", "项目👩‍💻测试"]) == ["项目👩‍💻测试": "…测试"])
+precondition(SwitcherTitles.abbreviated(["same", "same"]).isEmpty)
+
 let display = CGSize(width: 1280, height: 720)
 for showsPreviews in [true, false] {
     let sizes = SwitcherCardSize.allCases.map {
         SwitcherPanelLayout(visibleSize: display, windowCount: 8, showsPreviews: showsPreviews, size: $0)
     }
+    precondition(sizes[0].selectionHeight > 0 && sizes[1].selectionHeight == 0)
+    let crowded = SwitcherPanelLayout(visibleSize: display, windowCount: 100, showsPreviews: showsPreviews, size: .low)
+    precondition(crowded.scrolls && crowded.panelSize.height <= display.height - 44)
     precondition(sizes[0].cardWidth < sizes[1].cardWidth && sizes[1].cardWidth < sizes[2].cardWidth)
     precondition(sizes.allSatisfy { !$0.scrolls && $0.columnCount * $0.rowCount >= 8 })
 }
