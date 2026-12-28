@@ -2,7 +2,19 @@
 
 ## Unreleased
 
-- 窗口切换时，标题过长会优先省略同一应用多个窗口的共同前缀，方便区分 IDEA 等应用中的不同项目。小尺寸面板底部会显示当前选中的窗口标题（最多两行）。[#1](https://github.com/Unagi-cq/EasyMacTools/issues/1)
+## v0.5.2 — 跨桌面切窗与长标题显示（2026-12-28）
+
+- 按左 Alt + Tab 在不同桌面和显示器之间切换时，窗口按最近使用顺序排列。快速切换时会忽略过期的焦点回调，手动选中窗口后，后台刷新会保留选择。
+- 修复选中其他桌面的窗口后仍停在原桌面的问题。切换器会先请求抬起目标窗口，等桌面切换完成后再确认焦点。
+- 修复 Chrome 全屏工具栏在其他桌面上多显示为一个窗口的问题。标题相同、位置重叠的独立窗口仍分别保留。
+- 同一应用的长标题放不下时，优先省略共同前缀。小尺寸面板底部最多显示两行选中窗口的原始标题。感谢 [@1460787433 提出的建议](https://github.com/Unagi-cq/EasyMacTools/issues/1)。
+
+**English highlights**
+
+- Left Alt + Tab tracks recent focus across Spaces and displays. Delayed focus events no longer override rapid switches, and a refresh preserves your manual selection.
+- The switcher raises the selected window before waiting for a Space transition, then confirms focus on the destination desktop.
+- Chrome’s fullscreen toolbar no longer appears as an extra window on another Space. Separate windows with identical titles or frames remain selectable.
+- Long titles can omit a shared prefix. The compact switcher shows up to two lines of the selected title beneath the cards.
 
 ## v0.5.1 — 玻璃截图工具栏、窗口预选与无标题栏贴图
 
