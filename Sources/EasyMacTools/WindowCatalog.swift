@@ -6,7 +6,7 @@ struct SwitchTarget: Identifiable {
     let id: String
     let app: NSRunningApplication
     let title: String
-    let window: AXUIElement?
+    var window: AXUIElement?
     let minimized: Bool
     let bounds: CGRect?
     var windowID: CGWindowID? = nil
@@ -21,6 +21,7 @@ struct WindowInventory {
     let windowCount: Int
     let appFallbackCount: Int
     let statusSummary: String
+    var orderedOutCount: Int = 0
     var excludedWindowIDs: Set<CGWindowID> = []
     var minimizedWindowIDs: Set<CGWindowID> = []
     // Only these apps need CG-only fallback for current-Space windows.
@@ -38,6 +39,8 @@ struct WindowFocusResult {
     var fallback: Fallback = .windowUnavailable
     var reachedTargetSpace: Bool? = nil
     var exactWindowRequested = false
+    var initialRaise: Int32?
+    var spaceWindowSource: String?
     var message: String {
         if reachedTargetSpace == false { return "未能切换到目标窗口所在的桌面" }
         if exactWindowRequested || raiseStatus == 0 || focusedStatus == 0 { return "已请求精确窗口切换" }
@@ -51,7 +54,8 @@ struct WindowFocusResult {
     }
     var trace: String {
         let resolved = exactWindowRequested || raiseStatus == 0 || focusedStatus == 0
-        return "appActivated=\(activated), exactWindowRequested=\(exactWindowRequested), AXRaise=\(raiseStatus.map(String.init) ?? "n/a"), AXFocus=\(focusedStatus.map(String.init) ?? "n/a"), targetSpaceReached=\(reachedTargetSpace.map(String.init) ?? "n/a"), fallback=\(resolved ? "n/a" : fallback.rawValue)"
+        let spaceInfo = spaceWindowSource.map { ", spaceWindow=\($0), initialRaise=\(initialRaise.map(String.init) ?? "n/a")" } ?? ""
+        return "appActivated=\(activated), exactWindowRequested=\(exactWindowRequested), AXRaise=\(raiseStatus.map(String.init) ?? "n/a"), AXFocus=\(focusedStatus.map(String.init) ?? "n/a"), targetSpaceReached=\(reachedTargetSpace.map(String.init) ?? "n/a"), fallback=\(resolved ? "n/a" : fallback.rawValue)\(spaceInfo)"
     }
 }
 
@@ -95,6 +99,19 @@ enum WindowCatalog {
         return (unsafeBitCast(connection, to: MainConnection.self), unsafeBitCast(copySpaces, to: CopySpacesForWindows.self))
     }()
 
+    private typealias WindowIsOrderedIn = @convention(c) (Int32, CGWindowID, UnsafeMutablePointer<UInt8>) -> Int32
+    private static let windowIsOrderedIn: WindowIsOrderedIn? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "SLSWindowIsOrderedIn") else { return nil }
+        return unsafeBitCast(symbol, to: WindowIsOrderedIn.self)
+    }()
+
+    private static func orderedIn(_ id: CGWindowID, connection: Int32) -> Bool? {
+        guard let windowIsOrderedIn, connection != 0 else { return nil }
+        var value: UInt8 = 0
+        guard windowIsOrderedIn(connection, id, &value) == 0 else { return nil }
+        return value != 0
+    }
+
     private typealias GetProcess = @convention(c) (pid_t, UnsafeMutablePointer<ProcessSerialNumber>) -> OSStatus
     private typealias SetFrontWindow = @convention(c) (UnsafeMutablePointer<ProcessSerialNumber>, CGWindowID, UInt32) -> Int32
     private static let windowActivationAPI: (getProcess: GetProcess, setFront: SetFrontWindow)? = {
@@ -117,18 +134,24 @@ enum WindowCatalog {
         return memberships as? [UInt64] ?? []
     }
 
-    private static func currentSpaces(connection: Int32) -> Set<UInt64>? {
+    private static func spaceSnapshot(connection: Int32) -> (active: Set<UInt64>, owners: [UInt64: CGWindowID])? {
         guard connection != 0, let copyManagedDisplaySpaces,
               let displays = copyManagedDisplaySpaces(connection)?.takeRetainedValue() as? [[String: Any]],
               !displays.isEmpty else { return nil }
         var spaces: Set<UInt64> = []
+        var owners: [UInt64: CGWindowID] = [:]
         for display in displays {
             guard let current = display["Current Space"] as? [String: Any],
                   let id = (current["ManagedSpaceID"] as? UInt64) ?? (current["id64"] as? UInt64),
                   id != 0 else { return nil }
             spaces.insert(id)
+            for space in display["Spaces"] as? [[String: Any]] ?? [] {
+                guard let owner = space["fs_wid"] as? CGWindowID, owner != 0,
+                      let spaceID = (space["ManagedSpaceID"] ?? space["id64"]) as? UInt64 else { continue }
+                owners[spaceID] = owner
+            }
         }
-        return spaces
+        return (spaces, owners)
     }
 
     private static func attribute<T>(_ element: AXUIElement, _ name: String) -> T? {
@@ -156,13 +179,14 @@ enum WindowCatalog {
     }
 
     static func records(appPIDs: Set<pid_t>? = nil, skipSpaceLookup: Set<CGWindowID> = [],
-                        checkSpaces: Bool = true) -> [WindowRecord] {
+                        checkSpaces: Bool = true, recheckSpaces: Set<CGWindowID> = []) -> [WindowRecord] {
         if appPIDs?.isEmpty == true { return [] }
         let infos = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         var connection: Int32?
-        var activeSpaces: Set<UInt64>?
+        var snapshot: (active: Set<UInt64>, owners: [UInt64: CGWindowID])?
+        var ownerByWindow: [CGWindowID: CGWindowID] = [:]
         var readActiveSpaces = false
-        return infos.enumerated().compactMap { rank, info in
+        var rows: [WindowRecord] = infos.enumerated().compactMap { rank, info in
             guard let id = info[kCGWindowNumber as String] as? UInt32, id != 0,
                   let pid = info[kCGWindowOwnerPID as String] as? Int32,
                   appPIDs?.contains(pid) ?? true,
@@ -173,19 +197,33 @@ enum WindowCatalog {
             let title = (info[kCGWindowName as String] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             var record = WindowRecord(id: id, pid: pid, title: title, bounds: rect,
                 onScreen: info[kCGWindowIsOnscreen as String] as? Bool ?? false, rank: rank)
-            if checkSpaces, !record.onScreen, !skipSpaceLookup.contains(id),
+            if checkSpaces || recheckSpaces.contains(id), !record.onScreen, !skipSpaceLookup.contains(id),
                record.needsSpaceLookup || !record.title.isEmpty {
                 if connection == nil { connection = spaceAPI?.connection() ?? 0 }
                 let connection = connection ?? 0
                 let memberships = spaces(for: id, connection: connection)
                 if !memberships.isEmpty && !readActiveSpaces {
-                    activeSpaces = currentSpaces(connection: connection)
+                    snapshot = spaceSnapshot(connection: connection)
                     readActiveSpaces = true
                 }
-                record.updateSpaces(memberships, current: activeSpaces)
+                record.updateSpaces(memberships, current: snapshot?.active)
+                if memberships.count == 1, let owner = snapshot?.owners[memberships[0]], owner != id {
+                    ownerByWindow[id] = owner
+                }
+                if record.otherSpace == true {
+                    record.orderedIn = orderedIn(id, connection: connection)
+                }
             }
             return record
         }
+        if !ownerByWindow.isEmpty {
+            let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for index in rows.indices {
+                guard let ownerID = ownerByWindow[rows[index].id], let owner = byID[ownerID] else { continue }
+                rows[index].isFullscreenToolbar = rows[index].isTopStrip(of: owner)
+            }
+        }
+        return rows
     }
     private static func regularApps(_ apps: [NSRunningApplication]) -> [NSRunningApplication] {
         apps.filter { $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
@@ -205,8 +243,11 @@ enum WindowCatalog {
                              minimizedWindowIDs: Set<CGWindowID> = [], includeAXOnly: Bool = false,
                              checkSpaces: Bool = true, cgFallbackPIDs: Set<pid_t>? = nil) -> [SwitchTarget] {
         let apps = regularApps(apps)
+        // Recheck only previously local windows that have gone offscreen.
+        // A stale "local" flag must not drop the desktop we just left.
+        let recheck = checkSpaces ? [] : Set(cached.compactMap { $0.otherSpace == false ? $0.windowID : nil })
         let records = records(appPIDs: Set(apps.map(\.processIdentifier)),
-                              skipSpaceLookup: excludedWindowIDs, checkSpaces: checkSpaces)
+                              skipSpaceLookup: excludedWindowIDs, checkSpaces: checkSpaces, recheckSpaces: recheck)
         let recordsByPID = Dictionary(grouping: records, by: \.pid)
         let cacheByPID = Dictionary(grouping: cached, by: { $0.app.processIdentifier })
         var result: [(target: SwitchTarget, rank: Int)] = []
@@ -227,11 +268,13 @@ enum WindowCatalog {
                 // keydown scan, but never infer it from an empty window title.
                 if !checkSpaces, !record.onScreen, previous?.otherSpace == true {
                     record.markCachedOtherSpace()
+                    // The Space may be unchanged while a window has been closed.
+                    record.orderedIn = orderedIn(record.id, connection: spaceAPI?.connection() ?? 0)
                 }
                 let axComplete = cgFallbackPIDs.map { !$0.contains(pid) } ?? false
-                let confirmedAX = previous?.window != nil
-                    && (record.onScreen || record.otherSpace == true || wasMinimized || app.isHidden)
-                guard confirmedAX || record.allowsUnmatched(axEnumerationComplete: axComplete),
+                guard record.includeInSnapshot(axComplete: axComplete, cachedAX: previous?.window != nil,
+                                               wasOnOtherSpace: previous?.otherSpace == true,
+                                               minimized: wasMinimized, hidden: app.isHidden),
                       addedIDs.insert(record.identity).inserted else { continue }
                 let item = target(record, app: app, cached: previous)
                 result.append((item, record.rank + (record.onScreen ? 0 : 10000)))
@@ -258,6 +301,7 @@ enum WindowCatalog {
         let recordsByPID = Dictionary(grouping: records(appPIDs: Set(apps.map(\.processIdentifier))), by: \.pid)
         var result: [(SwitchTarget, Int)] = []
         var statuses: [Int32: Int] = [:]
+        var orderedOutCount = 0
         var excluded: Set<CGWindowID> = []
         var minimizedWindowIDs: Set<CGWindowID> = []
         var cgFallbackPIDs: Set<pid_t> = []
@@ -265,6 +309,7 @@ enum WindowCatalog {
         for (appIndex, app) in apps.enumerated() {
             let pid = app.processIdentifier
             let appRecords = recordsByPID[pid] ?? []
+            orderedOutCount += appRecords.filter { $0.orderedIn == false }.count
             let candidates = appRecords.filter(\.isNormalCandidate)
             let (windows, focused, status) = trusted ? accessibleWindows(pid: pid, readFocused: pid == frontPID)
                 : ([], nil, AXError.apiDisabled)
@@ -309,7 +354,7 @@ enum WindowCatalog {
                 // must be visible, on another Space, minimized, app-hidden, or
                 // genuinely AX-only with a close button.
                 let defensible = normalCGWindow || (closeButton != nil && (minimized || app.isHidden || record == nil))
-                guard normal, documentSized || normalCGWindow, defensible else {
+                guard record?.isFullscreenToolbar != true, normal, documentSized || normalCGWindow, defensible else {
                     // Consume nonstandard AX IDs so the CG merge cannot re-add
                     // floating panels or system dialogs we just excluded.
                     if let id { used.insert(id); excluded.insert(id) }
@@ -346,7 +391,7 @@ enum WindowCatalog {
         let count = targets.filter(\.isWindow).count
         let summary = statuses.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: ",")
         return WindowInventory(targets: targets, windowCount: count, appFallbackCount: targets.count - count,
-                               statusSummary: summary, excludedWindowIDs: excluded, minimizedWindowIDs: minimizedWindowIDs, cgFallbackPIDs: cgFallbackPIDs)
+                               statusSummary: summary, orderedOutCount: orderedOutCount, excludedWindowIDs: excluded, minimizedWindowIDs: minimizedWindowIDs, cgFallbackPIDs: cgFallbackPIDs)
     }
 
     private static func accessibleWindows(pid: pid_t, readFocused: Bool) -> ([AXUIElement], AXUIElement?, AXError) {
@@ -370,7 +415,12 @@ enum WindowCatalog {
         guard role == kAXWindowRole else { return nil }
         let subrole: String? = attribute(window, kAXSubroleAttribute)
         guard subrole == nil || subrole == kAXStandardWindowSubrole else { return nil }
-        if let id = identifier(window) { return "\(pid):window:\(id)" }
+        if let id = identifier(window) {
+            // The AX focused window can belong to the outgoing Space even
+            // when the foreground PID has not changed.
+            guard isOnScreen(id: id, pid: pid) else { return nil }
+            return "\(pid):window:\(id)"
+        }
         // Match the catalog's identity when the optional AX-to-CG bridge is
         // unavailable. Do not guess between overlapping identical windows.
         let title: String = attribute(window, kAXTitleAttribute) ?? ""
@@ -455,6 +505,54 @@ enum WindowCatalog {
             && api.setFront(&process, record.id, userGeneratedActivation) == 0
     }
 
+    // AXWindows may omit windows on inactive Spaces. Retain an existing
+    // handle only while both the owning process and exact CG ID still match.
+    static func retainingSpaceWindows(_ fresh: [SwitchTarget], from previous: [SwitchTarget]) -> [SwitchTarget] {
+        let known = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return fresh.map { target in
+            guard target.otherSpace == true, target.window == nil, let id = target.windowID,
+                  let old = known[target.id], old.windowID == id, old.app == target.app else { return target }
+            var updated = target
+            updated.window = old.window
+            return updated
+        }
+    }
+
+    // Optional AX bridge for a window that has never been on the active
+    // desktop since launch. Only used for a user-selected, known CG window
+    // after the normal AX query failed. Never choose by title or position.
+    private typealias RemoteElement = @convention(c) (CFData) -> Unmanaged<AXUIElement>?
+    private static let remoteElement: RemoteElement? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementCreateWithRemoteToken")
+        else { return nil }
+        return unsafeBitCast(symbol, to: RemoteElement.self)
+    }()
+
+    private static func spaceWindow(_ record: WindowRecord, shouldContinue: () -> Bool) -> AXUIElement? {
+        guard let remoteElement, getWindowID != nil, AXIsProcessTrusted() else { return nil }
+        let deadline = ContinuousClock.now + .milliseconds(250)
+        var token = Data()
+        for field in [UInt32(bitPattern: record.pid), 0, 0x636f636f] {
+            withUnsafeBytes(of: field.littleEndian) { token.append(contentsOf: $0) }
+        }
+        token.append(Data(count: 8))
+        for index in UInt64(0)..<1024 {
+            guard shouldContinue(), ContinuousClock.now < deadline else { break }
+            withUnsafeBytes(of: index.littleEndian) { token.replaceSubrange(12..<20, with: $0) }
+            guard let element = remoteElement(token as CFData)?.takeRetainedValue(),
+                  identifier(element) == record.id else { continue }
+            // Controls can also yield their parent window's CG ID.
+            let role: String? = attribute(element, kAXRoleAttribute)
+            let window: AXUIElement? = role == kAXWindowRole ? element : attribute(element, kAXWindowAttribute)
+            var owner: pid_t = 0
+            guard let window, AXUIElementGetPid(window, &owner) == .success, owner == record.pid,
+                  identifier(window) == record.id,
+                  (attribute(window, kAXRoleAttribute) as String?) == kAXWindowRole else { continue }
+            return window
+        }
+        return nil
+    }
+
     private static func focusOffscreen(_ target: SwitchTarget, record: WindowRecord, in app: AXUIElement,
                                        shouldContinue: () -> Bool) -> WindowFocusResult {
         let failed = WindowFocusResult(activated: false, raiseStatus: nil, focusedStatus: nil, reachedTargetSpace: false)
@@ -469,9 +567,24 @@ enum WindowCatalog {
         // won't expose that window until its Space becomes active.
         guard shouldContinue() else { return failed }
         let requested = requestWindowActivation(record)
-        if !requested {
-            guard shouldContinue(), let window = validCachedWindow(for: target) ?? locateWindow(for: target, in: app, record: record),
-                  shouldContinue(), AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success else { return failed }
+        // A successful SetFront request can leave the desktop unchanged.
+        // Raise the specific window BEFORE waiting for it to become visible.
+        var window = validCachedWindow(for: target)
+        var source = "cached"
+        if window == nil {
+            source = "AX"
+            window = locateWindow(for: target, in: app, record: record)
+        }
+        if window == nil, target.otherSpace == true, !reachedDesktop(of: record) {
+            source = "remote"
+            window = spaceWindow(record, shouldContinue: shouldContinue)
+        }
+        guard shouldContinue(), !target.app.isTerminated else { return failed }
+        let initialRaise = window.map { AXUIElementPerformAction($0, kAXRaiseAction as CFString).rawValue }
+        if window == nil { source = "unresolved" }
+        guard requested || initialRaise == AXError.success.rawValue else {
+            return WindowFocusResult(activated: false, raiseStatus: nil, focusedStatus: nil,
+                                     reachedTargetSpace: false, initialRaise: initialRaise, spaceWindowSource: source)
         }
 
         // A Space transition is asynchronous. Wait off the main thread for the
@@ -480,21 +593,23 @@ enum WindowCatalog {
         var reachedTargetSpace = false
         repeat {
             guard shouldContinue(), !target.app.isTerminated else { return failed }
-            if isOnScreen(record) {
+            if reachedDesktop(of: record) {
                 reachedTargetSpace = true
-                let window = locateWindow(for: target, in: app, record: record) ?? validCachedWindow(for: target)
+                let resolved = locateWindow(for: target, in: app, record: record) ?? window
                 guard shouldContinue() else { return failed }
-                if let window {
-                    let (focused, raised) = focus(window, in: app)
+                if let resolved {
+                    let (focused, raised) = focus(resolved, in: app)
                     return WindowFocusResult(activated: true, raiseStatus: raised.rawValue,
                                              focusedStatus: focused.rawValue, reachedTargetSpace: true,
-                                             exactWindowRequested: requested)
+                                             exactWindowRequested: requested, initialRaise: initialRaise,
+                                             spaceWindowSource: source)
                 }
             }
             Thread.sleep(forTimeInterval: 0.03)
         } while ProcessInfo.processInfo.systemUptime < deadline
         return WindowFocusResult(activated: reachedTargetSpace, raiseStatus: nil, focusedStatus: nil,
-                                 reachedTargetSpace: reachedTargetSpace, exactWindowRequested: requested)
+                                 reachedTargetSpace: reachedTargetSpace, exactWindowRequested: requested,
+                                 initialRaise: initialRaise, spaceWindowSource: source)
     }
 
     private static func activate(_ app: NSRunningApplication) -> Bool {
@@ -526,12 +641,28 @@ enum WindowCatalog {
         return records(appPIDs: [target.app.processIdentifier], checkSpaces: false).first { $0.id == id }
     }
 
-    private static func isOnScreen(_ record: WindowRecord) -> Bool {
-        let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, record.id) as? [[String: Any]] ?? []
-        return info.contains { entry in
-            entry[kCGWindowNumber as String] as? CGWindowID == record.id
-                && entry[kCGWindowOwnerPID as String] as? pid_t == record.pid
+    private static func reachedDesktop(of record: WindowRecord) -> Bool {
+        guard isOnScreen(id: record.id, pid: record.pid) else { return false }
+        // During a slide both desktops can be rendered. Wait if membership
+        // still positively identifies the destination as an inactive Space.
+        guard let connection = spaceAPI?.connection(), connection != 0 else { return true }
+        var destination = record
+        destination.updateSpaces(spaces(for: record.id, connection: connection),
+                                 current: spaceSnapshot(connection: connection)?.active)
+        return destination.otherSpace != true
+    }
+
+    private static func isOnScreen(id: CGWindowID, pid: pid_t) -> Bool {
+        let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]] ?? []
+        if let entry = info.first(where: { $0[kCGWindowNumber as String] as? CGWindowID == id }) {
+            return entry[kCGWindowOwnerPID as String] as? pid_t == pid
                 && entry[kCGWindowIsOnscreen as String] as? Bool == true
+        }
+        // A per-ID query can be empty during a desktop transition.
+        let visible = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                 kCGNullWindowID) as? [[String: Any]] ?? []
+        return visible.contains {
+            $0[kCGWindowNumber as String] as? CGWindowID == id && $0[kCGWindowOwnerPID as String] as? pid_t == pid
         }
     }
 

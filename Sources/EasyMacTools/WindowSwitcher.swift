@@ -72,6 +72,7 @@ final class WindowSwitcher: ObservableObject {
     private var maintenanceTimer: Timer?
     private var quitObserver: NSObjectProtocol?
     private var verificationDeadline: ContinuousClock.Instant?
+    private var focusRequest = 0
     private var pendingFocus: BlockOperation?
     private var timer: Timer?
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -97,7 +98,15 @@ final class WindowSwitcher: ObservableObject {
         let shortcut = ShortcutFormat.load()
         shortcutKeyCode = shortcut.keyCode
         shortcutModifiers = shortcut.modifiers
-        focusTracker.onFocus = { [weak self] id in self?.windowRecency.recordFocus(id) }
+        focusTracker.onFocus = { [weak self] id in
+            guard let self else { return }
+            self.windowRecency.recordFocus(id)
+            // AX may finish after the live inventory. Correct only the automatic pick.
+            if self.active, !self.selection.userMoved, self.windowRecency.pendingID == nil,
+               self.targets.first?.id != id, self.targets.contains(where: { $0.id == id }) {
+                self.reconcileTargets(self.targets)
+            }
+        }
         screenSubscription = ScreenAccess.shared.changes.sink { [weak self] in
             guard let self else { return }
             if self.active {
@@ -124,13 +133,31 @@ final class WindowSwitcher: ObservableObject {
         })
         for name in [NSWorkspace.didLaunchApplicationNotification,
                      NSWorkspace.didTerminateApplicationNotification,
-                     NSWorkspace.didUnhideApplicationNotification,
-                     NSWorkspace.activeSpaceDidChangeNotification] {
+                     NSWorkspace.didUnhideApplicationNotification] {
             workspaceObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.updateFocusTracking()
                 self?.scheduleCatalogRefresh()
             })
         }
+        workspaceObservers.append(center.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self, self.enabled else { return }
+            // Keep known window identities for the next keydown, but reject
+            // inventory and AX replies captured on the outgoing desktop.
+            self.generation += 1
+            self.focusTracker.invalidateSample()
+            self.updateFocusTracking()
+            self.refreshCatalog()
+            // A trackpad swipe between windows of the same app may produce
+            // no app activation, and AX can still be empty on the first read.
+            let desktopGeneration = self.generation
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) { [weak self] in
+                guard let self, self.enabled, self.generation == desktopGeneration else { return }
+                self.updateFocusTracking()
+                self.refreshCatalog()
+            }
+        })
         let staleTimer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
             guard let self, !self.active else { return }
             if let last = self.lastCatalogRefresh, ContinuousClock.now - last < .seconds(30) { return }
@@ -432,6 +459,7 @@ final class WindowSwitcher: ObservableObject {
         maintenanceTimer = nil
         finish(commit: false)
         selection.invalidate()
+        windowRecency.expectFocus(nil)
         cancelPendingFocus()
         globalShortcut.stop()
         verificationDeadline = nil
@@ -489,7 +517,7 @@ final class WindowSwitcher: ObservableObject {
                     return
                 }
 
-                self.cache = result.targets
+                self.cache = WindowCatalog.retainingSpaceWindows(result.targets, from: self.cache)
                 self.excludedWindowIDs = result.excludedWindowIDs
                 self.minimizedWindowIDs = result.minimizedWindowIDs
                 self.cgFallbackPIDs = result.cgFallbackPIDs
@@ -497,7 +525,7 @@ final class WindowSwitcher: ObservableObject {
                     ? "已读取 \(result.windowCount) 个可切换窗口"
                     : "当前没有可切换窗口"
                 if self.windowInventoryDetail != detail { self.windowInventoryDetail = detail }
-                let trace = "window inventory: \(result.windowCount) windows, \(result.appFallbackCount) app fallbacks, AX status=\(result.statusSummary)"
+                let trace = "window inventory: \(result.windowCount) windows, \(result.appFallbackCount) app fallbacks, AX status=\(result.statusSummary), remoteOrderedOut=\(result.orderedOutCount)"
                 if trace != self.lastInventoryTrace {
                     self.lastInventoryTrace = trace
                     ShortcutTrace.write(trace)
@@ -505,7 +533,7 @@ final class WindowSwitcher: ObservableObject {
 
                 guard self.active else { return }
                 if let session, let live, self.selection.revision == session {
-                    self.reconcileTargets(live)
+                    self.reconcileTargets(WindowCatalog.retainingSpaceWindows(live, from: self.cache))
                 } else {
                     // An idle snapshot can finish after the overlay opens.
                     // Verify AX-only entries specifically for the current session.
@@ -522,10 +550,11 @@ final class WindowSwitcher: ObservableObject {
 
     private func orderedTargets(_ snapshot: [SwitchTarget], frontPID: pid_t?) -> (targets: [SwitchTarget], current: String?) {
         let focused = focusTracker.identity(for: frontPID)
-        // When AX has not answered yet, use CG's first foreground-app window
-        // as a temporary anchor, but do not record it as a verified focus event.
-        let candidate = focused ?? snapshot.first(where: { $0.app.processIdentifier == frontPID })?.id
-        let current = candidate.flatMap { id in snapshot.contains(where: { $0.id == id }) ? id : nil }
+        let foreground = snapshot.filter {
+            $0.app.processIdentifier == frontPID && $0.otherSpace != true && !$0.minimized
+        }.map(\.id)
+        let current = windowRecency.currentWindow(focused: focused, foreground: foreground,
+                                                  available: Set(snapshot.map(\.id)))
         let byID = Dictionary(snapshot.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let order = windowRecency.order(snapshot.map(\.id), current: current)
         return (order.compactMap { byID[$0] }, current)
@@ -544,14 +573,10 @@ final class WindowSwitcher: ObservableObject {
     }
 
     private func reconcileTargets(_ fresh: [SwitchTarget]) {
-        // If the initial list was empty, use the same MRU ordering when the
-        // first authoritative inventory arrives. Otherwise freeze the order
-        // and selection until Alt is released, even if focus events arrive.
-        let first = targets.isEmpty ? orderedTargets(fresh, frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier) : nil
-        let incoming = first?.targets ?? fresh
-        let byID = Dictionary(incoming.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        guard let order = selection.reconcile(previous: targets.map(\.id), fresh: incoming.map(\.id),
-                                               skippingCurrent: first.map { $0.current != nil }) else {
+        let live = orderedTargets(fresh, frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier)
+        let byID = Dictionary(live.targets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        guard let order = selection.refresh(previous: targets.map(\.id), ranked: live.targets.map(\.id),
+                                            current: live.current) else {
             finish(commit: false)
             lastSwitchResult = "选中的窗口已不可用，已取消切换"
             return
@@ -578,7 +603,6 @@ final class WindowSwitcher: ObservableObject {
             lastShortcut = Date()
             ShortcutTrace.write("accepted hotkey #\(shortcutCount); AX trusted=\(trusted)")
             if !active {
-                cancelPendingFocus()
                 let initial = initialTargets()
                 targets = initial.targets
                 ShortcutTrace.write("initial window snapshot: \(targets.count) targets")
@@ -668,19 +692,38 @@ final class WindowSwitcher: ObservableObject {
     }
 
     private func cancelPendingFocus() {
+        focusRequest += 1
         pendingFocus?.cancel()
         pendingFocus = nil
     }
 
     private func scheduleFocus(_ target: SwitchTarget) {
-        let session = selection.revision
+        // Opening the overlay again must not abort an in-progress Space
+        // transition. Only a newer committed choice supersedes this request.
+        cancelPendingFocus()
+        let request = focusRequest
+        focusTracker.invalidateSample()
+        windowRecency.expectFocus(target.isWindow ? target.id : nil, acrossSpaces: target.otherSpace == true)
         let work = BlockOperation()
         work.addExecutionBlock { [weak self, weak work] in
             guard let work, !work.isCancelled else { return }
             let result = WindowCatalog.focus(target, shouldContinue: { !work.isCancelled })
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.selection.revision == session, self.accessPolicy.acceptsShortcut else { return }
+                guard let self, self.focusRequest == request, self.accessPolicy.acceptsShortcut else { return }
                 self.pendingFocus = nil
+                let success = result.reachedTargetSpace != false && (result.activated || result.focusedStatus == 0)
+                self.windowRecency.activationFinished(success: success)
+                self.focusTracker.invalidateSample()
+                // Start the AX grace period after the Space transition, not
+                // when the request was queued. A failed switch gets no grace.
+                if self.windowRecency.pendingID != nil {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(400)) { [weak self] in
+                        guard let self, self.focusRequest == request, self.windowRecency.pendingID != nil else { return }
+                        self.windowRecency.expectFocus(nil)
+                        self.focusTracker.invalidateSample()
+                        self.updateFocusTracking()
+                    }
+                }
                 ShortcutTrace.write("focus result: \(result.trace)")
                 self.lastSwitchResult = result.message
                 // Refresh the actual focused window even for applications

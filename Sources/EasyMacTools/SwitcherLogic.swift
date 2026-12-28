@@ -7,7 +7,36 @@ struct WindowRecency {
     private var previousOrder: [String] = []
     private static let historyLimit = 512
 
+    // Bridge the gap between releasing Alt and AX confirming the window.
+    // A request alone must never permanently promote a failed switch.
+    private(set) var pendingID: String?
+
+    private var awaitingSpace = false
+
+    mutating func expectFocus(_ id: String?, acrossSpaces: Bool = false) {
+        pendingID = id
+        awaitingSpace = id != nil && acrossSpaces
+    }
+
+    mutating func activationFinished(success: Bool) {
+        awaitingSpace = false
+        if !success { pendingID = nil }
+    }
+
+    func currentWindow(focused: String?, foreground: [String], available: Set<String>) -> String? {
+        if let pendingID, available.contains(pendingID) { return pendingID }
+        // AX can still report a sibling on the previous desktop.
+        if let focused, foreground.contains(focused) { return focused }
+        let eligible = Set(foreground)
+        return focusedIDs.first(where: eligible.contains) ?? foreground.first
+    }
+
     mutating func recordFocus(_ id: String) {
+        // During a Space animation AX may switch between the outgoing window,
+        // the destination and a sibling. Resample when activation finishes.
+        guard !awaitingSpace else { return }
+        if let pendingID, id != pendingID { return }
+        pendingID = nil
         focusedIDs.removeAll { $0 == id }
         focusedIDs.insert(id, at: 0)
         if focusedIDs.count > Self.historyLimit { focusedIDs.removeLast() }
@@ -19,7 +48,7 @@ struct WindowRecency {
         // Keep previously displayed but never focused windows stable as well.
         let ordered = ((current.map { [$0] } ?? []) + focusedIDs + previousOrder + candidates)
             .filter { available.contains($0) && seen.insert($0).inserted }
-        previousOrder = Array(ordered.prefix(Self.historyLimit))
+        if pendingID == nil { previousOrder = Array(ordered.prefix(Self.historyLimit)) }
         return ordered
     }
 }
@@ -48,6 +77,15 @@ struct SwitcherSelection {
         guard let verified, verified.count == count else { return fallback }
         let candidates = fallback..<count
         return candidates.first { verified[$0] } ?? fallback
+    }
+
+    // A live MRU snapshot can correct the automatic pick, but after a manual
+    // move preserve both the visible order and the selected window.
+    mutating func refresh(previous: [String], ranked: [String], current: String?) -> [String]? {
+        if userMoved { return reconcile(previous: previous, fresh: ranked) }
+        skippingCurrent = current != nil
+        index = initialIndex(count: ranked.count)
+        return ranked
     }
 
     // Keep windows in their original order as details arrive, then append new

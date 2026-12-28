@@ -8,7 +8,11 @@ struct WindowRecord {
     let bounds: CGRect
     let onScreen: Bool
     let rank: Int
+    // A window may belong to another Space even after Chrome has ordered
+    // it out. Unknown means the optional WindowServer query was unavailable.
+    var orderedIn: Bool? = nil
     var hasSpace = false
+    var isFullscreenToolbar = false
     private(set) var otherSpace: Bool? = nil
     var identity: String { "\(pid):window:\(id)" }
     // An untitled off-screen window needs stronger evidence because the
@@ -17,14 +21,37 @@ struct WindowRecord {
         !onScreen && title.isEmpty && bounds.width >= 120 && bounds.height >= 100
     }
     var isNormalCandidate: Bool {
-        bounds.width >= 120 && bounds.height >= 80
-            && (onScreen || (otherSpace == true && (!title.isEmpty || needsSpaceLookup)))
+        !isFullscreenToolbar && bounds.width >= 120 && bounds.height >= 80
+            && (onScreen || (otherSpace == true && orderedIn != false && (!title.isEmpty || needsSpaceLookup)))
     }
 
     // Space membership alone is not proof of a real off-screen window: backing
     // surfaces and toolbars often belong to the active Space as well.
     func allowsUnmatched(axEnumerationComplete: Bool) -> Bool {
         isNormalCandidate && (!axEnumerationComplete || otherSpace == true)
+    }
+
+    func includeInSnapshot(axComplete: Bool, cachedAX: Bool, wasOnOtherSpace: Bool,
+                           minimized: Bool, hidden: Bool) -> Bool {
+        guard !isFullscreenToolbar else { return false }
+        if cachedAX && (minimized || hidden) { return true }
+        if !onScreen && orderedIn == false { return false }
+        if cachedAX && (onScreen || otherSpace == true) { return true }
+        // A confirmed remote window may become visible before AX enumerates
+        // it. The caller has already matched both its owner PID and window ID.
+        if wasOnOtherSpace && onScreen && isNormalCandidate { return true }
+        return allowsUnmatched(axEnumerationComplete: axComplete)
+    }
+
+    // Chrome's fullscreen toolbar can be a separate, ordered-in layer-0
+    // window with no parent ID. Only suppress a narrow strip attached to
+    // the top edge of the OS-designated owner, never an arbitrary sibling.
+    func isTopStrip(of owner: WindowRecord) -> Bool {
+        guard pid == owner.pid, id != owner.id, onScreen == owner.onScreen else { return false }
+        let main = owner.bounds
+        return bounds.height < main.height * 0.25 && bounds.width >= 4 * bounds.height
+            && abs(bounds.minX - main.minX) <= 2 && abs(bounds.maxX - main.maxX) <= 2
+            && bounds.minY <= main.minY + 2 && bounds.maxY >= main.minY - 2
     }
 
     mutating func markCachedOtherSpace() {

@@ -15,6 +15,30 @@ let deniedRequest = WindowFocusResult(activated: false, raiseStatus: nil, focuse
 precondition(deniedRequest.message == "精确窗口切换需要辅助功能权限")
 print("PASS: window selections never fall back to whole-app activation")
 
+// Simulate a normal window dropping out of AXWindows after leaving a Space.
+// The fixture is never activated and does not require an interactive session.
+let fixtureApp = NSRunningApplication.current
+let fixturePID = fixtureApp.processIdentifier
+let fixtureHandle = AXUIElementCreateApplication(fixturePID)
+let local = SwitchTarget(id: "\(fixturePID):window:42", app: fixtureApp, title: "same", window: fixtureHandle,
+                         minimized: false, bounds: nil, windowID: 42, hasWindowServerRecord: true, otherSpace: false)
+var remote = local
+remote.window = nil
+remote.otherSpace = true
+let sibling = SwitchTarget(id: "\(fixturePID):window:43", app: fixtureApp, title: "same", window: nil,
+                           minimized: false, bounds: nil, windowID: 43, hasWindowServerRecord: true, otherSpace: true)
+let retained = WindowCatalog.retainingSpaceWindows([remote, sibling], from: [local])
+precondition(retained.count == 2 && retained[0].window == fixtureHandle && retained[1].window == nil)
+precondition(retained[0].otherSpace == true)
+remote.otherSpace = false
+precondition(WindowCatalog.retainingSpaceWindows([remote], from: [local])[0].window == nil)
+precondition(WindowCatalog.retainingSpaceWindows([], from: [local]).isEmpty)
+let timedOut = WindowFocusResult(activated: false, raiseStatus: nil, focusedStatus: nil, reachedTargetSpace: false,
+                                 exactWindowRequested: true, initialRaise: 0, spaceWindowSource: "cached")
+precondition(timedOut.message == "未能切换到目标窗口所在的桌面")
+precondition(timedOut.trace.contains("initialRaise=0") && timedOut.trace.contains("targetSpaceReached=false"))
+print("PASS: cross-Space AX handle retention, sibling isolation, removal and timeout diagnostics")
+
 // Read-only integration check, including the real AX-denied fallback path.
 // Do not log window titles or capture any pixels during this test.
 let running = NSWorkspace.shared.runningApplications

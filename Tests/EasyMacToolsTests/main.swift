@@ -113,6 +113,73 @@ precondition(noCurrent.reconcile(previous: [], fresh: [browserA, editor], skippi
 precondition(noCurrent.index == 1)
 print("PASS: global window MRU is independent of display stacking order; no eligible current window selects the first item")
 
+// Switching from the editor to browserA before AX returns must pick the
+// editor next, even if the other monitor reports browserB first.
+var rapid = WindowRecency()
+[browserA, browserB, editor].forEach { rapid.recordFocus($0) }
+let availableIDs = Set(candidates)
+rapid.expectFocus(browserA)
+rapid.recordFocus(browserB)
+precondition(rapid.focusedIDs == [editor, browserB, browserA])
+let pending = rapid.currentWindow(focused: editor, foreground: [editor], available: availableIDs)
+precondition(pending == browserA)
+precondition(rapid.order(candidates, current: pending) == [browserA, editor, browserB, terminal])
+rapid.recordFocus(browserA)
+precondition(rapid.pendingID == nil)
+precondition(rapid.currentWindow(focused: nil, foreground: [browserB, browserA], available: availableIDs) == browserA)
+for next in [editor, browserA, editor, browserA] {
+    let previous = rapid.focusedIDs[0]
+    rapid.expectFocus(next)
+    rapid.recordFocus(previous)
+    let current = rapid.currentWindow(focused: previous, foreground: [previous], available: availableIDs)
+    precondition(rapid.order(candidates, current: current).prefix(2) == [next, previous])
+    rapid.recordFocus(next)
+}
+rapid.expectFocus(terminal)
+rapid.expectFocus(nil) // request failed or timed out
+precondition(rapid.focusedIDs == [browserA, editor, browserB])
+rapid.recordFocus(browserB) // external focus change
+precondition(rapid.focusedIDs == [browserB, browserA, editor])
+var late = SwitcherSelection()
+late.begin(count: 2)
+let ranked = [browserB, browserA, editor]
+precondition(late.refresh(previous: [browserB, editor], ranked: ranked, current: browserB) == ranked)
+precondition(late.index == 1)
+late.cycle(count: 3)
+precondition(late.refresh(previous: ranked, ranked: [editor, browserB, browserA, terminal], current: editor)
+             == ranked + [terminal])
+precondition(late.index == 2)
+precondition(late.refresh(previous: ranked, ranked: [browserB, browserA], current: browserB) == nil)
+print("PASS: rapid MRU toggles, delayed AX, failed requests, cross-display order and late inventory")
+
+// One display, two Spaces, same browser process. The outgoing desktop
+// remains in MRU but cannot win the current-window fallback after a swipe.
+var desktops = WindowRecency()
+[editor, browserB, browserA].forEach { desktops.recordFocus($0) }
+precondition(desktops.currentWindow(focused: browserA, foreground: [browserB], available: availableIDs) == browserB)
+precondition(desktops.currentWindow(focused: browserA, foreground: [], available: availableIDs) == nil)
+desktops.expectFocus(browserB, acrossSpaces: true)
+for transient in [browserA, browserB, terminal, browserA] {
+    desktops.recordFocus(transient)
+    precondition(desktops.pendingID == browserB && desktops.focusedIDs == [browserA, browserB, editor])
+}
+let arriving = desktops.currentWindow(focused: browserA, foreground: [browserA], available: availableIDs)
+precondition(desktops.order(candidates, current: arriving) == [browserB, browserA, editor, terminal])
+desktops.activationFinished(success: true)
+desktops.recordFocus(browserA)
+precondition(desktops.pendingID == browserB)
+desktops.recordFocus(browserB)
+precondition(desktops.focusedIDs == [browserB, browserA, editor] && desktops.pendingID == nil)
+desktops.expectFocus(editor, acrossSpaces: true)
+desktops.activationFinished(success: false)
+precondition(desktops.pendingID == nil && desktops.focusedIDs == [browserB, browserA, editor])
+desktops.expectFocus(browserA, acrossSpaces: true)
+desktops.expectFocus(terminal)
+desktops.recordFocus(browserA)
+desktops.recordFocus(terminal)
+precondition(desktops.focusedIDs == [terminal, browserB, browserA, editor])
+print("PASS: single-display Spaces, transient AX focus, cancelled transitions and same-process windows")
+
 let shortcutDomain = "com.unagi.easymactools.shortcut-test.\(UUID().uuidString)"
 let shortcutDefaults = UserDefaults(suiteName: shortcutDomain)!
 let defaultChord = ShortcutFormat.load(defaults: shortcutDefaults)
@@ -233,6 +300,66 @@ var movedChrome = WindowRecord(id: 103, pid: 42, title: "另一个窗口", bound
 movedChrome.updateSpaces([3], current: [1, 2])
 precondition(movedChrome.isNormalCandidate) // A real window on another Space must not disappear.
 precondition(movedChrome.allowsUnmatched(axEnumerationComplete: true))
+// A -> B on one display: A is no longer visible and B has not appeared
+// in the AX enumeration yet. Both must be available on the first keystroke.
+var departing = WindowRecord(id: 101, pid: 42, title: "", bounds: chromeRect, onScreen: false, rank: 1)
+departing.updateSpaces([1], current: [2])
+precondition(departing.includeInSnapshot(axComplete: true, cachedAX: true, wasOnOtherSpace: false,
+                                          minimized: false, hidden: false))
+precondition(chromeWindows[1].includeInSnapshot(axComplete: true, cachedAX: false, wasOnOtherSpace: true,
+                                                minimized: false, hidden: false))
+precondition(!chromeWindows[1].includeInSnapshot(axComplete: true, cachedAX: false, wasOnOtherSpace: false,
+                                                 minimized: false, hidden: false))
+departing.updateSpaces([1, 2], current: [2])
+precondition(!departing.includeInSnapshot(axComplete: true, cachedAX: true, wasOnOtherSpace: false,
+                                           minimized: false, hidden: false))
+print("PASS: first keypress retains both sides of a Space change without admitting helper windows")
+// Real Chrome fullscreen layout. Both the main window and its toolbar
+// are ordered in, so the ordered-out filter alone cannot distinguish them.
+let localChrome = WindowRecord(id: 128, pid: 42, title: "", bounds: CGRect(x: 0, y: 31, width: 2560, height: 1326),
+                               onScreen: true, rank: 2)
+var fullscreenChrome = WindowRecord(id: 829, pid: 42, title: "", bounds: CGRect(x: -2560, y: 122, width: 2560, height: 1318),
+                                    onScreen: false, rank: 1, orderedIn: true)
+var fullscreenStrip = WindowRecord(id: 16605, pid: 42, title: "", bounds: CGRect(x: -2560, y: 0, width: 2560, height: 158),
+                                   onScreen: false, rank: 0, orderedIn: true)
+fullscreenChrome.updateSpaces([433], current: [4])
+fullscreenStrip.updateSpaces([433], current: [4])
+precondition(fullscreenStrip.isNormalCandidate && !fullscreenStrip.isTopStrip(of: localChrome))
+precondition(!fullscreenChrome.isTopStrip(of: fullscreenChrome))
+let unrelatedOwner = WindowRecord(id: 1001, pid: 43, title: "", bounds: fullscreenChrome.bounds, onScreen: false, rank: 3)
+precondition(!fullscreenStrip.isTopStrip(of: unrelatedOwner))
+fullscreenStrip.isFullscreenToolbar = fullscreenStrip.isTopStrip(of: fullscreenChrome)
+let capturedRows = [localChrome, fullscreenStrip, fullscreenChrome]
+precondition(capturedRows.filter(\.isNormalCandidate).map(\.id) == [128, 829])
+for complete in [true, false] {
+    precondition(!fullscreenStrip.includeInSnapshot(axComplete: complete, cachedAX: true,
+                                                   wasOnOtherSpace: true, minimized: false, hidden: false))
+}
+print("PASS: Chrome fullscreen toolbar excluded with both real windows preserved")
+
+// Chrome can keep a third, ordered-out surface on the inactive desktop.
+// Identical titles and frames do not make two genuine windows duplicates.
+var remoteChrome = WindowRecord(id: 102, pid: 42, title: "新标签页", bounds: chromeRect, onScreen: false, rank: 1)
+remoteChrome.updateSpaces([2], current: [1])
+remoteChrome.orderedIn = true
+var chromeHelper = WindowRecord(id: 103, pid: 42, title: "新标签页", bounds: chromeRect, onScreen: false, rank: 2)
+chromeHelper.updateSpaces([2], current: [1])
+chromeHelper.orderedIn = false
+let spaceRows = [chromeWindows[0], remoteChrome, chromeHelper]
+precondition(spaceRows.filter(\.isNormalCandidate).map(\.id) == [101, 102])
+for complete in [true, false] {
+    let quickRows = spaceRows.filter {
+        $0.includeInSnapshot(axComplete: complete, cachedAX: $0.id != 102, wasOnOtherSpace: !$0.onScreen,
+                             minimized: false, hidden: false)
+    }
+    precondition(quickRows.map(\.id) == [101, 102])
+    precondition(!chromeHelper.allowsUnmatched(axEnumerationComplete: complete))
+}
+precondition(chromeHelper.includeInSnapshot(axComplete: true, cachedAX: true, wasOnOtherSpace: true,
+                                            minimized: true, hidden: false))
+remoteChrome.orderedIn = nil
+precondition(remoteChrome.isNormalCandidate)
+print("PASS: two Chrome windows across Spaces survive; the ordered-out third surface is excluded")
 // Successful AX scans must never duplicate a window by merging unrecognized
 // onscreen helper CG surfaces; two separately confirmed AX IDs still survive.
 let helperOverlay = WindowRecord(id: 207, pid: 42, title: "", bounds: chromeRect, onScreen: true, rank: 6)

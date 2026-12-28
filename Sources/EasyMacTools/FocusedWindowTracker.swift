@@ -11,6 +11,7 @@ final class FocusedWindowTracker {
     private var observer: AXObserver?
     private var generation = 0
     private var currentID: String?
+    private var sampleRevision = 0
     private var reading = false
     private var readAgain = false
 
@@ -50,10 +51,16 @@ final class FocusedWindowTracker {
         foregroundPID == pid ? currentID : nil
     }
 
+    func invalidateSample() {
+        sampleRevision += 1
+        currentID = nil
+    }
+
     func sample() {
         guard let pid else { return }
         if reading { readAgain = true; return }
         reading = true
+        let revision = sampleRevision
         let version = generation
         queue.async { [weak self] in
             let identity = WindowCatalog.focusedWindowIdentity(pid: pid)
@@ -62,7 +69,7 @@ final class FocusedWindowTracker {
                 self.reading = false
                 // A delayed AX reply from an old foreground app must never
                 // overwrite the global most-recently-used order.
-                if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
+                if self.sampleRevision == revision, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
                     self.currentID = identity
                     if let identity { self.onFocus?(identity) }
                 }
